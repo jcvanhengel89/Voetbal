@@ -5,13 +5,14 @@ import {readFileSync} from 'node:fs';
 import * as model from '../dist/model.js';
 import * as training from '../dist/training.js';
 import * as coaching from '../dist/coaching.js';
+import * as referee from '../dist/referee.js';
 import * as persistence from '../dist/persistence.js';
 const code=readFileSync(new URL('../dist/app.js',import.meta.url),'utf8').replace(/^import .*;\n/gm,'');
 // A small DOM adapter exercises event handlers and persistence without a browser.
 function app(initial=model.freshState(),hash='',environment={}){
  const storage=new Map([['zijlijn-v1',JSON.stringify(initial)]]),elements=new Map(),handlers={};
  const element=selector=>{if(!elements.has(selector))elements.set(selector,{innerHTML:'',textContent:'',value:'',style:{},dataset:{},open:false,classList:{values:new Set(),add(v){this.values.add(v)},remove(v){this.values.delete(v)},contains(v){return this.values.has(v)}},listeners:{},addEventListener(t,f){(this.listeners[t]??=[]).push(f)},setAttribute(){},showModal(){this.open=true;},close(){this.open=false;queueMicrotask(()=>{for(const f of this.listeners.close||[])f();});},focus(){},click(){}});return elements.get(selector);};
- const context=vm.createContext({...model,...training,...coaching,...persistence,console,URL,Blob,structuredClone,crypto,Date,JSON,Set,Map,FormData:class{constructor(form){this.data=form.data;}get(key){return this.data[key];}},navigator:{onLine:false},location:{hash},document:{documentElement:{},querySelector:element,querySelectorAll:()=>[],addEventListener:(type,fn)=>(handlers[type]??=[]).push(fn),visibilityState:'visible',createElement:()=>element('a')},window:{addEventListener(){}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},setTimeout:()=>0,clearTimeout(){},setInterval(){},fetch:async()=>{throw Error('offline');},...environment});
+ const context=vm.createContext({...model,...training,...coaching,...persistence,...referee,console,URL,Blob,structuredClone,crypto,Date,JSON,Set,Map,FormData:class{constructor(form){this.data=form.data;}get(key){return this.data[key];}},navigator:{onLine:false},location:{hash},document:{documentElement:{},querySelector:element,querySelectorAll:()=>[],addEventListener:(type,fn)=>(handlers[type]??=[]).push(fn),visibilityState:'visible',createElement:()=>element('a')},window:{addEventListener(){}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},setTimeout:()=>0,clearTimeout(){},setInterval(){},fetch:async()=>{throw Error('offline');},...environment});
  environment.beforeBoot?.(context);
  vm.runInContext(code,context);
  return {run:s=>vm.runInContext(s,context),stored:()=>JSON.parse(storage.get('zijlijn-v1')),element,emit:async(type,target)=>{for(const h of handlers[type]||[])await h({target,preventDefault(){}});}};
@@ -364,4 +365,61 @@ test('speler verwijderen vraagt bevestiging en bewaart de historische selectie',
  assert.equal(a.stored().players.length,1);assert.match(a.element('#dialog-content').innerHTML,/Annuleren/);
  a.run("actions['confirm-delete-player']({dataset:{id:'a'}})");
  const after=model.validateState(a.stored());assert.equal(after.players.length,0);assert.ok(after.match.lineup.every(id=>!id));assert.equal(after.history[0].players[0].name,'Ali');
+});
+
+test('scheidsrechter bewaart goals met rugnummer of naam apart van de coachwedstrijd',async()=>{
+ const s=model.freshState();s.match.status='live';s.match.events=[{id:'team-goal',type:'goal',side:'us',at:0}];
+ const a=app(s);
+ a.run("actions['ref-open']()");
+ assert.match(a.element('#app').innerHTML,/Scheidsrechter/);
+ assert.doesNotMatch(a.element('#app').innerHTML,/Wisselbank|Wisselvoorstel/);
+ a.run("actions['ref-clock']();actions['ref-goal']({dataset:{side:'home'}})");
+ assert.equal(a.stored().referee.goals.length,1);
+ const id=a.stored().referee.goals[0].id;
+ await a.emit('submit',{id:'ref-scorer-form',dataset:{id},data:{scorer:'12'}});
+ a.run("actions['ref-goal']({dataset:{side:'away'}});actions.close()");
+ const reload=app(a.stored(),'#scheidsrechter');
+ reload.run("actions['ref-log']()");
+ assert.match(reload.element('#dialog-content').innerHTML,/Rugnummer 12/);
+ const [home,away]=reload.stored().referee.goals;
+ assert.deepEqual([home.side,home.scorer,away.side,away.scorer],['home','12','away','']);
+ await reload.emit('submit',{id:'ref-scorer-form',dataset:{id:away.id},data:{scorer:'Jules'}});
+ assert.equal(reload.stored().referee.goals[1].scorer,'Jules');
+ reload.run("actions['ref-minus']({dataset:{side:'home'}});actions['ref-exit']()");
+ assert.equal(reload.stored().referee.goals.length,1);
+ assert.equal(reload.stored().referee.goals[0].side,'away');
+ assert.deepEqual(reload.stored().match,s.match);
+ assert.equal(reload.stored().history.length,0);
+});
+
+test('scheidsrechtersklok bewaart pauzes en start een volgende periode op nul',async()=>{
+ let now=1000;
+ class FakeDate extends Date {static now(){return now;}}
+ const a=app(undefined,'#scheidsrechter',{Date:FakeDate});
+ await a.emit('submit',{id:'ref-config-form',data:{home:'Club A',away:'Club B',periods:'4',periodMinutes:'10'}});
+ a.run("actions['ref-clock']()");now+=62000;a.run('tick()');
+ assert.equal(a.element('#ref-clock').textContent,'01:02');
+ a.run("actions['ref-clock']()");now+=20000;a.run('tick()');
+ assert.equal(a.element('#ref-clock').textContent,'01:02');
+ a.run("actions['ref-next']()");
+ assert.equal(a.stored().referee.period,1);
+ a.run("actions['ref-confirm-next']()");
+ assert.equal(a.stored().referee.period,2);
+ assert.equal(a.stored().referee.startedAt,null);
+ assert.equal(a.element('#ref-clock').textContent,'00:00');
+ a.run("actions['ref-clock']()");now+=1200000;a.run('tick()');
+ assert.equal(a.element('#ref-clock').textContent,'20:00');
+ assert.match(a.element('#ref-status').textContent,/Richttijd bereikt/);
+ a.run("actions['ref-confirm-finish']()");
+ assert.equal(a.stored().referee.status,'ended');
+ assert.equal(a.stored().referee.startedAt,null);
+});
+
+test('oude back-up zonder scheidsrechtersstand opent en terugzetten pauzeert de nieuwe klok',()=>{
+ const s=model.freshState();delete s.referee;
+ const a=app(s,'#scheidsrechter');
+ assert.match(a.element('#app').innerHTML,/Aftrap/);
+ a.run("actions['ref-clock']();pendingImport=structuredClone(state);restoreBackup()");
+ assert.equal(a.stored().referee.startedAt,null);
+ assert.equal(a.stored().referee.status,'live');
 });

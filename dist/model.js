@@ -1,3 +1,4 @@
+import {freshReferee,validateReferee} from './referee.js';
 import {validateTraining} from './training.js';
 export const VERSION = 1;
 export const FORMATIONS = {
@@ -14,7 +15,7 @@ export function normalizeTeamUrl(value) {
 }
 export const uid = () => globalThis.crypto.randomUUID();
 export function freshMatch() { return { id:uid(), opponent:'', date:'', home:true, halfMinutes:25, half:1, elapsed:0, startedAt:null, status:'ready', halfStartedAt:0, timeouts:[], swapSnoozeAt:0, summary:'', summarySaved:false, notes:'', formation:'1-2-2-1', initialFormation:'1-2-2-1', lineup:Array(6).fill(null), initialLineup:Array(6).fill(null), events:[] }; }
-export function freshState() { return {version:VERSION, teamUrl:'', players:[], match:freshMatch(), history:[], undoHistory:[], trainings:[], selectedTrainingId:'', swapInterval:0, backupAt:0, backupMatches:0}; }
+export function freshState() { return {version:VERSION, teamUrl:'', players:[], match:freshMatch(), referee:freshReferee(), history:[], undoHistory:[], trainings:[], selectedTrainingId:'', swapInterval:0, backupAt:0, backupMatches:0}; }
 export function elapsed(m, now=Date.now()) {
   const current=m.elapsed+(m.startedAt===null?0:Math.max(0,now-m.startedAt));
   if(m.status!=='live'||m.startedAt===null)return current;
@@ -88,6 +89,7 @@ export function validateState(s) {
   const id=v=>str(v)&&!!v.trim();
   const num=v=>Number.isFinite(v)&&v>=0;
   if(!s||s.version!==1||!Array.isArray(s.players)||s.players.length>100||!Array.isArray(s.history)||s.history.length>1000) fail();
+  s.referee=s.referee===undefined?freshReferee():validateReferee(s.referee);
   s.teamUrl=normalizeTeamUrl(s.teamUrl===undefined?'':s.teamUrl);
   function roster(players,presentRequired) {
     if(!Array.isArray(players))fail();

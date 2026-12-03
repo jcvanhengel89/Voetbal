@@ -165,3 +165,9 @@ Praktijkgrens: gelijke eindminuten zijn een richtwaarde, geen garantie bij ander
 ## Versie 1.8.1 — controle aan de zijlijn
 
 [Lees de site-audit](docs/site-audit-2026-11-21.md) voor de bevindingen per scherm en de uitgevoerde controles. Belangrijkste wijzigingen: aftrapcheck bij een onvolledige opstelling, uitgelijnde scores bij lange clubnamen, behoud van een concepttraining bij tabwissels en beter herstel als lokaal opslaan niet lukt.
+
+## Versie 1.9.0 — scheidsrechtersstand
+
+Open **Wedstrijd → Scheidsrechter**. Stel desgewenst teamnamen, aantal periodes en minuten in. Tik op **Aftrap** en registreer goals voor thuis of uit. Het doelpunt telt meteen; vul een naam of rugnummer in of kies **Later invullen**. Via **Doelpunten** kun je makers achteraf aanpassen. Met **− Goal** herstel je een fout voor dat team.
+
+De klok toont de speeltijd van de huidige periode en stopt niet automatisch. **Volgende periode** zet de klok stil op nul; start de periode bij de aftrap. De stand blijft na **Afronden** zichtbaar tot je een nieuwe scheidsrechterswedstrijd begint. Deze wedstrijd telt niet mee bij je coachstatistieken en wordt lokaal bewaard, ook in een back-up. Er is geen aparte historie voor scheidsrechterswedstrijden.

@@ -1,8 +1,9 @@
+import {freshReferee,refereeElapsed,refereeTeam,validateReferee,pauseReferee,toggleRefereeClock,nextRefereePeriod,finishReferee,refereeGoal,removeRefereeGoal} from './referee.js';
 import {PREFERRED_LINES,positionLine,playingStatistics,playingTimePlan,proposeSubstitutions,applySubstitutionProposal,needsKeeperChange} from './coaching.js';
 import {createPersistence} from './persistence.js';
 import {BLOCKS,nextTrainingDate,defaultStart,createTraining,schedule,trainingElapsed,startTraining,pauseTraining,nextBlock,trainingText} from './training.js';
 import {freshState,freshMatch,uid,elapsed,score,matchSides,minutes,start,pause,setLineup,setFormation,positionNames,FORMATIONS,normalizeTeamUrl,undo,validateState,removeGoal,matchSummary,changeGame,undoGame,reminders,backupDue,topScorers,deleteHistory} from './model.js';
-const APP_VERSION='1.8.1';
+const APP_VERSION='1.9.0';
 const KEY='zijlijn-v1', $=s=>document.querySelector(s), app=$('#app'), dialog=$('#dialog');
 let state=freshState(), storageError='', tab=location.hash.slice(1)||'wedstrijd', toastTimer, wakeLock=null, wakePending=false, presentationOpen=false, presentationFullscreen=false;
 let swRegistration, waitingWorker, updateCheck='Nog niet gecontroleerd', latestVersion='', lastUpdateCheck=0, checkingUpdate=false;
@@ -21,18 +22,99 @@ function save(){const before=storageError,success=persistence.save(state);storag
 function update(){save();render();}
 function modal(title,html){$('#dialog-content').innerHTML=`<div class="dialog-head"><h2 id="dialog-title">${title}</h2><button class="close" data-action="close" aria-label="Sluiten">×</button></div>${html}`;if(!dialog.open)dialog.showModal();}
 function confirmAction(title,text,action,label='Bevestigen'){modal(title,`<p>${text}</p><div class="row"><button data-action="close">Annuleren</button><button class="primary" data-action="${action}">${label}</button></div>`);}
+const views=['wedstrijd','opstelling','training','team','scheidsrechter'];
 function navigate(next){
- if(!['wedstrijd','opstelling','training','team'].includes(next))next='wedstrijd';
+ if(!views.includes(next))next='wedstrijd';
  tab=next;
  if(location.hash!=='#'+next)location.hash=next;
  render();
  window.scrollTo?.(0,0);
 }
 function render(){
- if(!['wedstrijd','opstelling','training','team'].includes(tab))tab='wedstrijd';
+ if(!views.includes(tab))tab='wedstrijd';
+ const referee=tab==='scheidsrechter';
+ document.documentElement.classList?.toggle('referee-mode',referee);
  document.querySelectorAll('[data-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.tab===tab);b.setAttribute('aria-current',b.dataset.tab===tab?'page':'false');});
- app.innerHTML=`<div id="storage-status">${storageNotice()}</div>`+(tab==='wedstrijd'?matchView():tab==='opstelling'?lineupView():tab==='training'?trainingView():teamView());tick();
+ app.innerHTML=`<div id="storage-status">${storageNotice()}</div>`+(tab==='wedstrijd'?matchView():tab==='opstelling'?lineupView():tab==='training'?trainingView():referee?refereeView():teamView());tick();
 }
+function refereeScorerLabel(value){
+ return !value?'Maker onbekend':/^\d+$/.test(value)?'Rugnummer '+value:value;
+}
+function refereeView(){
+ const m=state.referee,ready=m.status==='ready',ended=m.status==='ended',running=m.startedAt!==null;
+ const counts={home:0,away:0};
+ for(const goal of m.goals)counts[goal.side]++;
+ const side=key=>{
+  const label=esc(refereeTeam(m,key));
+  return `<div class="ref-team"><span class="ref-side">${key==='home'?'Thuis':'Uit'}</span><strong class="ref-team-name">${m[key]?label:'&nbsp;'}</strong>
+    <strong class="ref-score" aria-label="Score ${label}: ${counts[key]}">${counts[key]}</strong>
+    <button class="primary ref-goal" data-action="ref-goal" data-side="${key}" aria-label="Doelpunt voor ${label}" ${ready?'disabled':''}>+ Goal</button>
+    <button class="ref-minus" data-action="ref-minus" data-side="${key}" aria-label="Laatste doelpunt van ${label} verwijderen" ${counts[key]?'':'disabled'}>− Goal</button></div>`;
+ };
+ return `<div class="single referee-screen">
+  <div class="ref-header"><button class="text-button" data-action="ref-exit">‹ Wedstrijd</button><button class="text-button" data-action="ref-settings">${ready?'Instellen':'Teamnamen'}</button></div>
+  <div class="heading"><h1>Scheidsrechter</h1></div>
+  <section class="ref-board" aria-label="Scheidsrechtersklok en score">
+   <div class="ref-timer"><span class="ref-period">${m.periods===2?`${m.period}e helft`:`Periode ${m.period} van ${m.periods}`} · ${m.periodMinutes} min</span>
+    <div class="ref-clock" id="ref-clock" aria-label="Speeltijd in deze periode">00:00</div>
+    <p class="ref-status" id="ref-status"></p>
+    ${ended?'':`<button class="ref-clock-button" data-action="ref-clock">${ready?'Aftrap':running?'Pauze':m.elapsed?'Hervatten':'Start periode'}</button>`}
+   </div>
+   <div class="ref-scores">${side('home')}<span class="ref-divider" aria-hidden="true">:</span>${side('away')}</div>
+  </section>
+  <div class="row ref-actions">
+    ${ended?'<button data-action="ref-new">Nieuwe wedstrijd</button>':m.status==='live'?`${m.period<m.periods?'<button data-action="ref-next">Volgende periode</button>':''}<button data-action="ref-finish">Afronden</button>`:''}
+    ${m.goals.length?`<button data-action="ref-log">Doelpunten (${m.goals.length})</button>`:''}
+  </div>
+  ${m.goals.length?`<p class="ref-last">Laatste goal · ${esc(refereeTeam(m,m.goals.at(-1).side))} · ${esc(refereeScorerLabel(m.goals.at(-1).scorer))}</p>`:ready?'<p class="hint">Tik op Aftrap om te beginnen. Met + Goal noteer je daarna de maker.</p>':''}
+ </div>`;
+}
+function tickReferee(){
+ const display=$('#ref-clock'),status=$('#ref-status');if(!display||!status)return;
+ const m=state.referee,t=refereeElapsed(m,Date.now());
+ const label=m.status==='ready'?'Voor de aftrap':m.status==='ended'?'Afgelopen':m.startedAt===null?'Gepauzeerd':'Loopt';
+ const text=label+(t>=m.periodMinutes*60000&&m.status!=='ended'?' · Richttijd bereikt':'');
+ const time=clock(t);
+ if(display.textContent!==time)display.textContent=time;
+ if(status.textContent!==text)status.textContent=text;
+}
+function refereeSettings(){
+ const m=state.referee;
+ modal('Scheidsrechterswedstrijd instellen',`<form id="ref-config-form" class="stack">
+  <label>Thuisteam<input name="home" maxlength="80" placeholder="Thuis" value="${esc(m.home)}"></label>
+  <label>Uitteam<input name="away" maxlength="80" placeholder="Uit" value="${esc(m.away)}"></label>
+  ${m.status==='ready'? `<label>Aantal speelperiodes<select name="periods">${[1,2,3,4].map(n=>`<option value="${n}" ${m.periods===n?'selected':''}>${n}</option>`).join('')}</select></label>
+  <label>Minuten per periode<input type="number" name="periodMinutes" min="1" max="120" value="${m.periodMinutes}" required></label>`:''}
+  <button class="primary" type="submit">Opslaan</button>
+ </form>`);
+}
+function saveRefereeSettings(data){
+ const m=state.referee,configuration={...m,home:String(data.get('home')??'').trim(),away:String(data.get('away')??'').trim()};
+ if(m.status==='ready')Object.assign(configuration,{periods:Number(data.get('periods')),periodMinutes:Number(data.get('periodMinutes'))});
+ state.referee=validateReferee(configuration);dialog.close();update();
+}
+function refereeScorer(id,fromLog=false){
+ const m=state.referee,g=m.goals.find(x=>x.id===id);if(!g)return;
+ modal('Wie scoorde?',`<form id="ref-scorer-form" data-id="${esc(id)}" data-from-log="${fromLog}" class="stack ref-scorer-form">
+  <p class="hint">${esc(refereeTeam(m,g.side))} · ${clock(g.at)} · Doelpunt telt al mee.</p>
+  <label>Naam of rugnummer<input name="scorer" maxlength="60" autofocus placeholder="Bijv. 12 of Sam" value="${esc(g.scorer)}" autocomplete="off"></label>
+  <button class="primary" type="submit">Maker opslaan</button>
+  <button type="button" data-action="${fromLog?'ref-log':'close'}">${fromLog?'Terug':'Later invullen'}</button>
+ </form>`);
+}
+function saveRefereeScorer(data,form){
+ const g=state.referee.goals.find(x=>x.id===form.dataset.id);if(!g)return;
+ const value=String(data.get('scorer')??'').trim();
+ if(value.length>60)throw Error('Gebruik maximaal 60 tekens.');
+ g.scorer=value;update();if(form.dataset.fromLog==='true')refereeLog();else dialog.close();
+}
+function refereeLog(){
+ const m=state.referee;
+ modal('Doelpunten',`<p class="hint">Tik op een doelpunt om de maker aan te passen.</p>${[...m.goals].reverse().map(g=>`<button class="history-row wide ref-log-row" data-action="ref-edit-goal" data-id="${esc(g.id)}">
+  <span><strong>${esc(refereeTeam(m,g.side))} · ${esc(refereeScorerLabel(g.scorer))}</strong><small class="muted block">Periode ${g.period} · ${clock(g.at)}</small></span><span aria-hidden="true">›</span>
+ </button>`).join('')}`);
+}
+
 function pitch(readOnly=false){
  const m=state.match, labels=positionNames(m), tag=readOnly?'div':'button';
  return `<div class="pitch formation-${m.formation}" aria-label="Opstelling ${m.formation}">${m.lineup.map((id,i)=>`<${tag} class="position pos-${i} ${id?'':'empty'}" ${readOnly?'':`data-action="position" data-index="${i}" ${m.status==='ended'?'disabled':''}`} aria-label="${labels[i]}: ${esc(name(id))}"><span class="shirt">${id?esc(initials(name(id))):'+'}</span><span class="position-name">${labels[i]}</span><span class="player-name">${id?esc(name(id)):readOnly?'Vrije plek':'Kies speler'}</span></${tag}>`).join('')}</div>`;
@@ -47,7 +129,7 @@ function matchView(){
  const absent=m.status==='ready'?state.players.filter(p=>!p.present):[];
  const team=(side,label)=>`<div class="score-team ${side==='us'?'our-team':''}"><span class="team-owner">${side==='us'?'Ons team':m.home?'Uit':'Thuis'}</span><span class="team-name">${esc(label)}</span><strong class="score-value">${s[side]}</strong><div class="score-controls"><button class="goal-minus" data-action="minus-${side}" aria-label="Doelpunt verwijderen voor ${esc(label)}" ${s[side]===0?'disabled':''}>−</button><button class="goal ${side==='us'?'us':''}" data-action="goal-${side}" aria-label="Doelpunt voor ${esc(label)}" ${!live&&!ended?'disabled':''}>+ Goal</button></div></div>`;
  return `<div class="single match-screen">
-  <div class="heading"><h1>Wedstrijd</h1>${!ended?'<button data-action="edit-match" class="ghost">Instellen</button>':''}</div>
+  <div class="heading"><h1>Wedstrijd</h1><div class="match-heading-actions"><button data-action="ref-open" class="text-button">Scheidsrechter</button>${!ended?'<button data-action="edit-match" class="ghost">Instellen</button>':''}</div></div>
   <section class="card scoreboard">
    <div class="card-head"><span class="small muted">${esc(dateLabel(m))} · ${m.home?'Thuis':'Uit'}</span><span class="pill match-status ${m.startedAt!==null?'running':''}">${ended?'Afgelopen':live?m.startedAt===null?'Gepauzeerd':'Loopt':'Voor de aftrap'}</span></div>
    <div class="score-line">${matchSides(m).map(x=>team(x.side,x.name)).join('<span class="separator">:</span>')}</div>
@@ -132,7 +214,7 @@ function assignScorer(id){
  }else apply();
  dialog.close();update();if(selection.history)showHistory({dataset:{id:m.id}});toast('Doelpuntenmaker opgeslagen');
 }
-function tick(){tickTraining();if(tab==='wedstrijd'){
+function tick(){if(tab==='scheidsrechter'){tickReferee();return;}tickTraining();if(tab==='wedstrijd'){
  const plan=state.match.status!=='ended'&&present().length>6?playingTimePlan(state):null;
  tickReminders(plan);tickRotationAdvice(plan);
 }const m=state.match,t=elapsed(m),c=$('#clock');if(c)c.textContent=clock(Math.max(0,t-m.halfStartedAt));const l=$('#timer-label');if(l)l.textContent=`${m.half}e helft · totaal ${clock(t)}${m.startedAt===null?' · Klok staat stil':''}${t-m.halfStartedAt>=m.halfMinutes*60000?' · Richttijd bereikt':''}`;const times=minutes(m);document.querySelectorAll('[data-time]').forEach(el=>el.textContent=clock(times[el.dataset.time]||0));document.querySelectorAll('[data-bar]').forEach(el=>el.style.width=`${t?Math.min(100,(times[el.dataset.bar]||0)/t*100):0}%`);const connection=$('#connection');if(connection)connection.textContent=storageError?'Wijzigingen niet opgeslagen':!navigator.onLine?'Offline · gegevens blijven op dit toestel':offlineReady?'Offline beschikbaar · opgeslagen op dit toestel':'Opgeslagen op dit toestel';}
@@ -152,7 +234,7 @@ function showSwap({index=null,incoming=null}={}){
 }
 function assign(index,id){const m=state.match;if(m.status==='ended')return;if(id&&!present().some(p=>p.id===id))throw Error('Deze speler is niet aanwezig.');const line=[...m.lineup];if(line[index]===id){dialog.close();return;}const oldIndex=line.indexOf(id);if(id&&oldIndex!==-1)line[oldIndex]=line[index];line[index]=id||null;changeGame(state,m.status==='ready'?'opstelling':'wissel',()=>setLineup(m,line));dialog.close();update();toast(m.status==='ready'?'Opstelling opgeslagen':'Wissel opgeslagen');}
 function editMatch(){const m=state.match;modal('Wedstrijd instellen',`<form id="match-form" class="stack"><label>Tegenstander<input name="opponent" value="${esc(m.opponent)}" maxlength="80" placeholder="Bijvoorbeeld: tegenstander JO10-…"></label><label>Aftrap<input type="datetime-local" name="date" value="${esc(m.date)}"></label><label>Thuis of uit<select name="home"><option value="true" ${m.home?'selected':''}>Thuis</option><option value="false" ${!m.home?'selected':''}>Uit</option></select></label><label>Minuten per helft<input type="number" name="halfMinutes" min="1" max="60" value="${m.halfMinutes}" required></label><button class="primary" type="submit">Opslaan</button></form>`);}
-function wantsWakeLock(){return presentationOpen||state.match.startedAt!==null||state.trainings.some(t=>t.run.startedAt!==null);}
+function wantsWakeLock(){return presentationOpen||state.referee.startedAt!==null||state.match.startedAt!==null||state.trainings.some(t=>t.run.startedAt!==null);}
 async function keepAwake(){
  try{
   if(wantsWakeLock()&&document.visibilityState==='visible'&&navigator.wakeLock&&!wakeLock&&!wakePending){
@@ -218,6 +300,20 @@ function toggleMatchClock(startShort=false){
  keepAwake();update();
 }
 const actions={
+ 'ref-open':()=>navigate('scheidsrechter'),
+ 'ref-exit':()=>navigate('wedstrijd'),
+ 'ref-settings':refereeSettings,
+ 'ref-clock':()=>{if(toggleRefereeClock(state.referee,Date.now())){keepAwake();update();}},
+ 'ref-goal':b=>{const g=refereeGoal(state.referee,b.dataset.side,Date.now());if(g){update();refereeScorer(g.id);}},
+ 'ref-minus':b=>{if(removeRefereeGoal(state.referee,b.dataset.side)){update();toast('Laatste doelpunt verwijderd');}},
+ 'ref-edit-goal':b=>refereeScorer(b.dataset.id,true),
+ 'ref-log':refereeLog,
+ 'ref-next':()=>confirmAction('Volgende periode','De klok stopt. Tik bij de nieuwe aftrap op Start periode.','ref-confirm-next','Volgende periode'),
+ 'ref-confirm-next':()=>{if(nextRefereePeriod(state.referee)){dialog.close();keepAwake();update();}},
+ 'ref-finish':()=>confirmAction('Wedstrijd afronden','De klok stopt en de eindstand blijft op dit scherm staan.','ref-confirm-finish','Afronden'),
+ 'ref-confirm-finish':()=>{if(finishReferee(state.referee,Date.now())){dialog.close();keepAwake();update();}},
+ 'ref-new':()=>confirmAction('Nieuwe scheidsrechterswedstrijd','Hiermee wis je de stand en doelpuntenmakers van deze scheidsrechterswedstrijd.','ref-confirm-new','Nieuwe wedstrijd'),
+ 'ref-confirm-new':()=>{if(state.referee.status!=='ended')return;const {periods,periodMinutes}=state.referee;state.referee={...freshReferee(),periods,periodMinutes};dialog.close();update();},
  'settings':showSettings,
  'team-panel':b=>{if(['players','statistics','history'].includes(b.dataset.panel)){teamPanel=b.dataset.panel;render();}},
  'show-lineup':showLineup, 'close':()=>{endPresentation();dialog.close();}, 'edit-match':editMatch,
@@ -254,14 +350,14 @@ const actions={
  'retry-save':()=>{update();if(!storageError)toast('Alle wijzigingen zijn opgeslagen.');},
  'recovery':()=>{try{download(persistence.recovery(),'zijlijn-herstelbestand.json');}catch{toast('De browser geeft geen toegang tot de opslag.');}}
 };
-function restoreBackup(){if(!pendingImport)return;state=pendingImport;pendingImport=null;persistence.acceptImport();storageError='';pause(state.match);state.undoHistory=[];state.trainings.forEach(t=>pauseTraining(t));keepAwake();dialog.close();update();toast('Back-up teruggezet. Wedstrijd- en trainingstimers staan op pauze.');}
+function restoreBackup(){if(!pendingImport)return;state=pendingImport;pendingImport=null;persistence.acceptImport();storageError='';pause(state.match);pauseReferee(state.referee,Date.now());state.undoHistory=[];state.trainings.forEach(t=>pauseTraining(t));keepAwake();dialog.close();update();toast('Back-up teruggezet. Wedstrijd- en trainingstimers staan op pauze.');}
 function goal(side){const m=state.match;if(m.status==='ready')return;const event={id:uid(),type:'goal',side,at:elapsed(m)};changeGame(state,side==='us'?'doelpunt Nieuwerkerk':'doelpunt tegenstander',()=>m.events.push(event));syncHistory();update();toast(side==='us'?'Doelpunt Nieuwerkerk!':'Doelpunt tegenstander');if(side==='us')chooseScorer(m.id,event.id,true);}
 document.addEventListener('click',e=>{const nav=e.target.closest('[data-tab]');if(nav){navigate(nav.dataset.tab);return;}const b=e.target.closest('[data-action]');if(b&&!b.disabled){try{actions[b.dataset.action]?.(b);}catch(err){toast(err.message);}}});
 function saveTeamLink(d){state.teamUrl=normalizeTeamUrl(String(d.get('teamUrl')));dialog.close();update();toast('Teamlink opgeslagen');}
 function addPlayer(d){const n=String(d.get('name')).trim();if(!n)return;if(state.players.length>=100)throw Error('Maximaal 100 spelers.');state.players.push({id:uid(),name:n,present:true,preferredLine:'any'});update();$('#add-player input').focus();}
 function saveMatch(d){const m=state.match;if(m.status==='ended')return;const duration=Number(d.get('halfMinutes'));if(!Number.isInteger(duration)||duration<1||duration>60)return;Object.assign(m,{opponent:String(d.get('opponent')).trim(),date:String(d.get('date')),home:d.get('home')==='true',halfMinutes:duration});dialog.close();update();}
 function savePlayer(d,f){const n=String(d.get('name')).trim(),preferredLine=String(d.get('preferredLine')||'any');if(!n||!Object.hasOwn(PREFERRED_LINES,preferredLine))return;const player=state.players.find(p=>p.id===f.dataset.id);if(!player)return;Object.assign(player,{name:n,preferredLine});dialog.close();update();}
-const formActions={'team-link-form':saveTeamLink,'add-player':addPlayer,'match-form':saveMatch,'player-form':savePlayer};
+const formActions={'ref-config-form':saveRefereeSettings,'ref-scorer-form':saveRefereeScorer,'team-link-form':saveTeamLink,'add-player':addPlayer,'match-form':saveMatch,'player-form':savePlayer};
 document.addEventListener('submit',e=>{const action=formActions[e.target.id];if(!action)return;e.preventDefault();try{action(new FormData(e.target),e.target);}catch(err){toast(err.message);}});
 function setPresence(id,checked){if(state.match.status!=='ready')return;const p=state.players.find(p=>p.id===id);if(!p)return;p.present=checked;if(!p.present){state.undoHistory=[];setLineup(state.match,state.match.lineup.map(x=>x===p.id?null:x));}update();}
 async function prepareImport(file){
@@ -275,7 +371,7 @@ document.addEventListener('change',async e=>{
  if(e.target.id==='import-file'){await prepareImport(e.target.files[0]);e.target.value='';}
 });
 window.addEventListener('hashchange',()=>{const next=location.hash.slice(1)||'wedstrijd';if(next!==tab)navigate(next);});
-window.addEventListener('storage',e=>{if(e.key===KEY&&e.newValue){try{const incoming=validateState(JSON.parse(e.newValue));if(!persistence.observeExternal(e.newValue)){storageError=persistence.error;$('#storage-status').innerHTML=storageNotice();tick();return;}state=incoming;dialog.close();render();toast('Gegevens bijgewerkt vanuit een ander tabblad.');}catch{}}});
+window.addEventListener('storage',e=>{if(e.key===KEY&&e.newValue){try{const incoming=validateState(JSON.parse(e.newValue));if(!persistence.observeExternal(e.newValue)){storageError=persistence.error;$('#storage-status').innerHTML=storageNotice();tick();return;}state=incoming;dialog.close();render();keepAwake();toast('Gegevens bijgewerkt vanuit een ander tabblad.');}catch{}}});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){tick();keepAwake();checkForUpdate();}});
 window.addEventListener('online',()=>{tick();checkForUpdate(true);});window.addEventListener('offline',tick);
 let offlineReady=false;
@@ -349,7 +445,7 @@ function backupNotice(){return backupDue(state)?'<div class="backup-notice"><spa
 function exportBackup(){
  const exportedAt=Date.now(),snapshot=structuredClone(state);
  snapshot.backupAt=exportedAt;snapshot.backupMatches=state.history.length;snapshot.undoHistory=[];
- pause(snapshot.match);snapshot.trainings.forEach(t=>pauseTraining(t));
+ pause(snapshot.match);pauseReferee(snapshot.referee,exportedAt);snapshot.trainings.forEach(t=>pauseTraining(t));
  download(JSON.stringify(snapshot,null,2),`zijlijn-backup-${new Date().toISOString().slice(0,10)}.json`);
  state.backupAt=exportedAt;state.backupMatches=state.history.length;update();toast('Back-up aangeboden als download. Bewaar het bestand op een veilige plek.');
 }
