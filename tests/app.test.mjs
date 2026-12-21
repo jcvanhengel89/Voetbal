@@ -17,6 +17,77 @@ function app(initial=model.freshState(),hash='',environment={}){
  vm.runInContext(code,context);
  return {run:s=>vm.runInContext(s,context),stored:()=>JSON.parse(storage.get('zijlijn-v1')),element,emit:async(type,target)=>{for(const h of handlers[type]||[])await h({target,preventDefault(){}});}};
 }
+test('bij een mislukte import blijven de lopende wedstrijd en de laatste opgeslagen versie behouden',async()=>{
+ const previous=model.freshState();previous.match.status='live';
+ let disk=JSON.stringify(previous),full=true;
+ const a=app(previous,'',{localStorage:{getItem:()=>disk,setItem:(_,raw)=>{if(full)throw Error('quota');disk=raw;}}});
+ a.run("actions['goal-them']()");
+ const candidate=model.freshState();candidate.match.opponent='Teruggezet';model.start(candidate.match);
+ await a.emit('change',{id:'import-file',dataset:{},files:[{size:1024,text:async()=>JSON.stringify(candidate)}]});
+ a.run("actions['confirm-import']()");
+ assert.match(a.element('#dialog-content').innerHTML,/Terugzetten mislukt/);
+ assert.equal(a.run('score(state.match).them'),1);
+ assert.equal(a.run('state.match.id'),previous.match.id);
+ assert.equal(disk,JSON.stringify(previous));
+ assert.equal(a.run('persistence.recovery()'),disk);
+ assert.ok(a.run('storageError'));
+ full=false;a.run("actions['confirm-import']()");
+ assert.equal(a.run('state.match.opponent'),'Teruggezet');
+ assert.equal(a.run('storageError'),'');
+ const restored=model.validateState(JSON.parse(disk));
+ assert.equal(restored.match.id,candidate.match.id);
+ assert.equal(restored.match.startedAt,null);
+});
+test('een back-up telt alleen na bevestigen, ook voor trainingen en na Nieuwe wedstrijd',()=>{
+ const s=model.freshState();
+ s.trainings.push(training.createTraining({links:['1','2','3'].map(n=>'https://rinus.knvb.nl/exercise/id/'+n).concat('')}));
+ assert.equal(model.backupDue(s),true);
+ s.match.status='ended';s.history.push({match:structuredClone(s.match),players:[]});
+ const a=app(s,'#team');
+ a.run("actions['confirm-new']();actions.export();actions.close()");
+ const reopened=app(a.stored(),'#team');
+ assert.equal(reopened.stored().backupAt,0);
+ assert.match(reopened.element('#app').innerHTML,/backup-notice/);
+ reopened.run("actions.export();actions['confirm-export']()");
+ assert.ok(reopened.stored().backupAt);
+ assert.equal(reopened.stored().backupTrainings,1);
+ assert.equal(reopened.stored().backupMatches,1);
+ assert.doesNotMatch(reopened.element('#app').innerHTML,/backup-notice/);
+});
+test('download en terugzetten behouden scheidsrechtersherstel en trainingsconcept, alleen de kopie staat stil',async()=>{
+ const a=app(undefined,'#scheidsrechter');
+ a.run(`actions['ref-clock']();actions['ref-goal']({dataset:{side:'home'}})`);
+ const goal=a.stored().referee.goals[0];
+ await a.emit('submit',{id:'ref-scorer-form',dataset:{id:goal.id},data:{scorer:'9'}});
+ a.run(`actions['ref-minus']({dataset:{side:'home'}});navigate('training');actions['new-training']()`);
+ await a.emit('input',{form:{id:'training-form'},name:'link0',value:'https://rinus.knvb.nl/exercise/id/8',hasAttribute:()=>false});
+ const raw=a.run("let result;download=text=>{result=text;};actions.export();result");
+ assert.notEqual(a.stored().referee.startedAt,null);
+ assert.equal(JSON.parse(raw).referee.startedAt,null);
+ const b=app();
+ await b.emit('change',{id:'import-file',dataset:{},files:[{size:raw.length,text:async()=>raw}]});
+ b.run("actions['confirm-import']();navigate('scheidsrechter');actions['ref-undo']()");
+ const restored=model.validateState(b.stored());
+ assert.deepEqual(restored.referee.goals,[{...goal,scorer:'9'}]);
+ assert.equal(restored.referee.startedAt,null);
+ assert.equal(restored.trainingDraft.links[0],'https://rinus.knvb.nl/exercise/id/8');
+});
+test('coachnotities blijven privé en een verouderd ouderbericht krijgt een waarschuwing zonder tekstverlies',async()=>{
+ const s=model.freshState();s.match.status='live';s.match.notes='Privé en niet voor ouders';s.match.home=false;
+ const a=app(s);a.run('actions.summary()');
+ assert.doesNotMatch(a.element('#dialog-content').innerHTML,/Privé en niet voor ouders/);
+ await a.emit('input',{id:'summary-text',value:'Nog 0–0. Goed gespeeld!',hasAttribute:()=>false});
+ a.run("actions.close();actions['goal-them']();actions['confirm-finish']();actions['confirm-new']()");
+ const b=app(a.stored());
+ b.run("actions.summary({dataset:{id:state.history[0].match.id}})");
+ const html=b.element('#dialog-content').innerHTML;
+ assert.match(html,/wedstrijd is gewijzigd/);assert.match(html,/1–0/);assert.match(html,/Nog 0–0/);
+ b.run("actions['check-summary']()");
+ assert.doesNotMatch(b.element('#dialog-content').innerHTML,/wedstrijd is gewijzigd/);
+ b.run("actions['confirm-summary']()");
+ assert.match(b.element('#dialog-content').innerHTML,/Eindstand: 1–0/);
+ assert.doesNotMatch(b.element('#dialog-content').innerHTML,/Privé en niet voor ouders/);
+});
 test('startschermen laden en trainingformulier bewaart drie links met correcte vrijdagtijd',async()=>{
  const a=app(undefined,'#training');assert.match(a.element('#app').innerHTML,/Eerste training maken/);
  a.run("actions['new-training']()");assert.match(a.element('#app').innerHTML,/training-form/);
@@ -38,7 +109,7 @@ test('samenvatting bewaart wijzigingen en blijft na heropenen en nieuwe wedstrij
 });
 test('scorecorrectie na afronden en herstellen werken door in archief',()=>{
  const s=model.freshState();s.match.status='ended';s.match.events.push({id:'g',type:'goal',at:0,side:'us'});s.history.push({match:structuredClone(s.match),players:[]});
- const a=app(s);a.run("actions['minus-us']()");assert.equal(model.score(a.stored().history[0].match).us,0);
+ const a=app(s);a.run("actions['correct-score']();actions['minus-us']()");assert.equal(model.score(a.stored().history[0].match).us,0);
  a.run("actions.undo()");assert.equal(model.score(a.stored().history[0].match).us,1);model.validateState(a.stored());
 });
 test('alleen bekijken van de samenvatting houdt de stand actueel tot na afronden en herladen',()=>{
@@ -213,7 +284,7 @@ test('historie verwijderen vraagt bevestiging en past topscorers blijvend aan',(
 });
 test('laatst afgeronde wedstrijd verwijderen wist ook de huidige kopie en herstelacties',()=>{
  const s=model.freshState();s.players=[{id:'a',name:'Ali',present:true}];s.match.status='ended';s.match.events=[{id:'g',type:'goal',side:'us',at:0,scorerId:'a'}];s.history=[{match:structuredClone(s.match),players:s.players}];
- const a=app(s,'#team');a.run("actions['minus-us']()");assert.equal(a.stored().undoHistory.length,1);
+ const a=app(s);a.run("actions['correct-score']();actions['minus-us']();navigate('team')");assert.equal(a.stored().undoHistory.length,1);
  a.run(`actions['delete-history']({dataset:{id:'${s.match.id}'}})`);assert.match(a.element('#dialog-content').innerHTML,/wedstrijdscherm/);
  a.run(`actions['confirm-delete-history']({dataset:{id:'${s.match.id}'}});actions.undo()`);
  assert.equal(a.stored().history.length,0);assert.equal(a.stored().match.status,'ready');assert.notEqual(a.stored().match.id,s.match.id);assert.equal(a.stored().undoHistory.length,0);assert.equal(model.topScorers(a.stored()).players.length,0);assert.deepEqual(a.stored().players,s.players);model.validateState(a.stored());
@@ -422,4 +493,130 @@ test('oude back-up zonder scheidsrechtersstand opent en terugzetten pauzeert de 
  a.run("actions['ref-clock']();pendingImport=structuredClone(state);restoreBackup()");
  assert.equal(a.stored().referee.startedAt,null);
  assert.equal(a.stored().referee.status,'live');
+});
+
+test('eindstand coach is vergrendeld na afronden, Klaar, tabwissel en herladen',()=>{
+ const s=model.freshState();s.match.status='live';const a=app(s);
+ a.run("actions['goal-them']();actions['confirm-finish']()");
+ const html=()=>a.element('#app').innerHTML;
+ assert.match(html(),/data-action="correct-score"/);
+ assert.doesNotMatch(html(),/data-action="(minus|goal)-/);
+ a.run("actions['minus-them']();actions['goal-us']()");
+ assert.deepEqual(model.score(a.stored().match),{us:0,them:1});
+ a.run("actions['correct-score']();actions['goal-them']()");
+ assert.match(html(),/data-action="lock-score"/);
+ assert.equal(model.score(a.stored().history[0].match).them,2);
+ const reload=app(a.stored());reload.run("actions['minus-them']();actions.undo()");
+ assert.equal(model.score(reload.stored().match).them,2);
+ a.run("actions['lock-score']();actions['minus-them']();actions.undo()");
+ assert.equal(model.score(a.stored().match).them,2);
+ a.run("actions['correct-score']();navigate('team');navigate('wedstrijd');actions['minus-them']()");
+ assert.equal(model.score(a.stored().match).them,2);
+ a.run("actions['correct-score']();actions.undo()");
+ assert.equal(model.score(a.stored().history[0].match).them,1);
+});
+
+test('scheidsrechter vergrendelt de eindstand en herstelt een verwijderde goal op de oorspronkelijke plek',async()=>{
+ let now=1000;
+ class FakeDate extends Date {static now(){return now;}}
+ const a=app(undefined,'#scheidsrechter',{Date:FakeDate});
+ const home="{dataset:{side:'home'}}",away="{dataset:{side:'away'}}";
+ a.run("actions['ref-clock']()");now+=71000;
+ a.run("actions['ref-goal']("+home+")");
+ const id=a.stored().referee.goals[0].id;
+ await a.emit('submit',{id:'ref-scorer-form',dataset:{id},data:{scorer:'12'}});
+ a.run("actions['ref-confirm-next']();actions['ref-clock']()");now+=48000;
+ a.run("actions['ref-goal']("+away+");actions.close();actions['ref-confirm-finish']()");
+ const result=a.stored().referee;
+ assert.doesNotMatch(a.element('#app').innerHTML,/data-action="ref-(goal|minus)"/);
+ a.run("actions['ref-minus']("+home+");actions['ref-goal']("+away+")");
+ assert.deepEqual(a.stored().referee,result);
+ a.run("actions['correct-score']();actions['ref-minus']("+home+")");
+ assert.match(a.element('#app').innerHTML,/data-action="ref-undo"/);
+ assert.deepEqual(a.stored().referee.goals,[result.goals[1]]);
+ const reload=app(a.stored(),'#scheidsrechter');
+ reload.run("actions['ref-undo']()");
+ assert.equal(reload.stored().referee.goals.length,1);
+ reload.run("actions['correct-score']();actions['ref-undo']();actions['ref-undo']();actions['lock-score']();actions['ref-minus']("+home+")");
+ assert.deepEqual(reload.stored().referee,result);
+ await reload.emit('submit',{id:'ref-scorer-form',dataset:{id},data:{scorer:'7'}});
+ assert.equal(reload.stored().referee.goals[0].scorer,'7');
+});
+
+test('scheidsrechter kan een doelpunt live herstellen; ongeldige hersteldata worden afgewezen',()=>{
+ const m=referee.freshReferee();referee.toggleRefereeClock(m,0);
+ const goal=referee.refereeGoal(m,'home',500);goal.scorer='Piet';
+ referee.removeRefereeGoal(m,'home');
+ const bad=structuredClone(m);bad.removedGoal.index=10;
+ assert.throws(()=>referee.validateReferee(bad));
+ assert.equal(referee.restoreRefereeGoal(m),true);
+ assert.deepEqual(m.goals,[goal]);
+ referee.finishReferee(m,900);
+ assert.equal(referee.removeRefereeGoal(m,'home'),false);
+ assert.equal(referee.refereeGoal(m,'away',1200),null);
+});
+
+function trainingSetup(){
+ const s=model.freshState(),links=['https://rinus.knvb.nl/exercise/id/1','https://rinus.knvb.nl/exercise/id/2','https://rinus.knvb.nl/exercise/id/3',''];
+ const t=training.createTraining({date:'2026-09-16',theme:'Passen',links});
+ t.notes='Privé terugblik';s.trainings=[t];s.selectedTrainingId=t.id;
+ const form={id:'training-form',data:{date:'2026-09-18',start:'17:45',field:'Veld 5',theme:'Passen',link0:links[0],link1:links[1],link2:links[2],link3:''}};
+ return {s,t,form};
+}
+test('trainingsnotities blijven privé bij delen, hergebruik en het bewaren van een nieuw schema',async()=>{
+ const {s,form}=trainingSetup(),a=app(s,'#training');
+ a.run("actions['share-training']()");
+ assert.doesNotMatch(a.element('#dialog-content').innerHTML,/Privé terugblik/);
+ a.run("actions.close();actions['reuse-training']()");
+ assert.equal(a.stored().trainingDraft.notes,undefined);
+ const b=app(a.stored(),'#training');
+ assert.match(b.element('#app').innerHTML,/Passen/);
+ await b.emit('submit',form);
+ const [first,copy]=b.stored().trainings;
+ assert.equal(first.notes,'Privé terugblik');assert.equal(copy.notes,'');assert.deepEqual(first.links,copy.links);
+ assert.ok(!b.stored().trainingDraft);
+});
+test('onvolledige Rinus-link en bewerkt concept overleven herladen, annuleren en opslaan ruimen het op',async()=>{
+ const {s,t,form}=trainingSetup(),a=app(s,'#training');
+ a.run("actions['new-training']()");
+ const field={form,name:'link0',value:'https://rinus.knvb.nl/exer',dataset:{},hasAttribute:()=>false};
+ await a.emit('input',field);
+ const b=app(a.stored(),'#training');
+ assert.match(b.element('#app').innerHTML,/value="https:\/\/rinus\.knvb\.nl\/exer"/);
+ b.run("actions['cancel-training']()");
+ assert.ok(!b.stored().trainingDraft);
+ b.run("actions['edit-training']()");
+ field.value='https://rinus.knvb.nl/exercise/id/99';
+ await b.emit('input',field);
+ const c=app(b.stored(),'#training');
+ assert.match(c.element('#app').innerHTML,/Training aanpassen/);assert.match(c.element('#app').innerHTML,/id\/99/);
+ form.data.link0=field.value;await c.emit('submit',form);
+ const saved=c.stored();assert.ok(!saved.trainingDraft);assert.equal(saved.trainings.length,1);
+ assert.equal(saved.trainings[0].id,t.id);assert.equal(saved.trainings[0].links[0],field.value);assert.equal(saved.trainings[0].notes,t.notes);
+});
+test('onbruikbaar concept blokkeert laden van de bewaarde trainingen niet',()=>{
+ const {s,t}=trainingSetup();
+ s.trainingDraft={links:['x'.repeat(2080),'','',''],date:t.date,start:t.start,field:'',theme:'',customStart:false,id:null};
+ const a=app(s,'#training');
+ assert.equal(a.run('storageError'),'');assert.match(a.element('#app').innerHTML,/Passen/);
+ assert.doesNotMatch(a.element('#app').innerHTML,/training-form/);
+});
+for(const paused of [true,false])test('andere '+(paused?'gepauzeerde':'lopende')+' training hervatten of direct afsluiten en wisselen',()=>{
+ const {s,t}=trainingSetup(),next=training.createTraining({links:t.links,date:'2026-09-18'});
+ s.trainings.push(next);s.selectedTrainingId=next.id;
+ training.startTraining(t,Date.now()-4000);if(paused)training.pauseTraining(t);
+ const a=app(s,'#training');
+ a.run("actions['training-clock']()");
+ assert.match(a.element('#dialog-content').innerHTML,/Vorige afronden/);
+ assert.deepEqual(a.stored().trainings,s.trainings);
+ a.run("actions['resume-previous-training']()");
+ assert.equal(a.stored().selectedTrainingId,t.id);
+ assert.notEqual(a.stored().trainings[0].run.startedAt,null);
+ assert.equal(a.stored().trainings[1].run.status,'ready');
+ a.run("actions['open-training']({dataset:{id:state.trainings[1].id}});actions['training-clock']();actions['switch-training']()");
+ const saved=model.validateState(a.stored()),[finished,started]=saved.trainings;
+ assert.equal(finished.run.status,'ended');assert.equal(finished.run.startedAt,null);
+ assert.equal(finished.run.index,0);assert.ok(finished.run.elapsed>=4000);assert.equal(finished.notes,t.notes);
+ assert.equal(started.run.status,'live');assert.notEqual(started.run.startedAt,null);assert.equal(started.run.index,0);
+ assert.equal(saved.selectedTrainingId,next.id);
 });

@@ -23,18 +23,29 @@ export function finishReferee(m,now=Date.now()){
  pauseReferee(m,now);m.status='ended';
  return true;
 }
-export function refereeGoal(m,side,now=Date.now()){
- if(!refereeSide(side)||m.status==='ready')return null;
+export const scoreEditable=(m,correction=null)=>m.status==='live'||(m.status==='ended'&&correction===m);
+
+export function refereeGoal(m,side,now=Date.now(),correction=null){
+ if(!refereeSide(side)||!scoreEditable(m,correction))return null;
  if(m.goals.length>=2000)throw Error('Maximaal 2000 doelpunten per wedstrijd.');
  const goal={id:globalThis.crypto.randomUUID(),side,period:m.period,at:refereeElapsed(m,now),scorer:''};
  m.goals.push(goal);
+ delete m.removedGoal;
  return goal;
 }
-export function removeRefereeGoal(m,side){
- if(!refereeSide(side))return false;
+export function removeRefereeGoal(m,side,correction=null){
+ if(!refereeSide(side)||!scoreEditable(m,correction))return false;
  const index=m.goals.findLastIndex(g=>g.side===side);
  if(index<0)return false;
- m.goals.splice(index,1);
+ const [goal]=m.goals.splice(index,1);
+ m.removedGoal={goal,index};
+ return true;
+}
+export function restoreRefereeGoal(m,correction=null){
+ if(!m.removedGoal||!scoreEditable(m,correction))return false;
+ const {index,goal}=m.removedGoal;
+ m.goals.splice(index,0,goal);
+ delete m.removedGoal;
  return true;
 }
 const integer=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max;
@@ -46,8 +57,10 @@ export function validateReferee(m){
   ||!['ready','live','ended'].includes(m.status)||!millis(m.elapsed)||!(m.startedAt===null||(m.status==='live'&&millis(m.startedAt)))
   ||!Array.isArray(m.goals)||m.goals.length>2000)fail();
  if(m.status==='ready'&&(m.period!==1||m.elapsed!==0||m.goals.length))fail();
+ const undo=m.removedGoal;
+ if(undo!==undefined&&(!undo||m.status==='ready'||m.goals.length>=2000||!integer(undo.index,0,m.goals.length)))fail();
  const ids=new Set();
- for(const g of m.goals){
+ for(const g of undo?[...m.goals,undo.goal]:m.goals){
   if(!g||!str(g.id,80)||!g.id||ids.has(g.id)||!refereeSide(g.side)||!integer(g.period,1,m.period)||!millis(g.at)||!str(g.scorer,60))fail();
   ids.add(g.id);
  }

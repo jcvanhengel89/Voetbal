@@ -1,5 +1,5 @@
 import {freshReferee,validateReferee} from './referee.js';
-import {validateTraining} from './training.js';
+import {validateTraining,validTrainingDraft} from './training.js';
 export const VERSION = 1;
 export const FORMATIONS = {
   '1-2-2-1':['Keeper','Linksachter','Rechtsachter','Linksmidden','Rechtsmidden','Spits'],
@@ -15,7 +15,7 @@ export function normalizeTeamUrl(value) {
 }
 export const uid = () => globalThis.crypto.randomUUID();
 export function freshMatch() { return { id:uid(), opponent:'', date:'', home:true, halfMinutes:25, half:1, elapsed:0, startedAt:null, status:'ready', halfStartedAt:0, timeouts:[], swapSnoozeAt:0, summary:'', summarySaved:false, notes:'', formation:'1-2-2-1', initialFormation:'1-2-2-1', lineup:Array(6).fill(null), initialLineup:Array(6).fill(null), events:[] }; }
-export function freshState() { return {version:VERSION, teamUrl:'', players:[], match:freshMatch(), referee:freshReferee(), history:[], undoHistory:[], trainings:[], selectedTrainingId:'', swapInterval:0, backupAt:0, backupMatches:0}; }
+export function freshState() { return {version:VERSION, teamUrl:'', players:[], match:freshMatch(), referee:freshReferee(), history:[], undoHistory:[], trainings:[], selectedTrainingId:'', swapInterval:0, backupAt:0, backupMatches:0, backupTrainings:0}; }
 export function elapsed(m, now=Date.now()) {
   const current=m.elapsed+(m.startedAt===null?0:Math.max(0,now-m.startedAt));
   if(m.status!=='live'||m.startedAt===null)return current;
@@ -107,6 +107,7 @@ export function validateState(s) {
     if(!m||!id(m.id)||!str(m.opponent)||!str(m.date)||typeof m.home!=='boolean'||!Number.isInteger(m.halfMinutes)||m.halfMinutes<1||m.halfMinutes>60||![1,2].includes(m.half)||!num(m.elapsed)||!(m.startedAt===null||num(m.startedAt))||!['ready','live','ended'].includes(m.status)||!line(m.lineup,ids)||!line(m.initialLineup,ids)||!Array.isArray(m.events)||m.events.length>10000)fail();
     m.halfStartedAt??=m.half===2?Math.min(m.elapsed,m.halfMinutes*60000):0;
     m.timeouts??=[];m.swapSnoozeAt??=0;m.summary??='';m.summarySaved??=!!m.summary;m.notes??='';
+    if(m.summaryBasis!==undefined&&(typeof m.summaryBasis!=='string'||m.summaryBasis.length>10000))fail();
     if(!num(m.halfStartedAt)||m.halfStartedAt>elapsed(m)+1000||!num(m.swapSnoozeAt)||!Array.isArray(m.timeouts)||m.timeouts.length>2||m.timeouts.some(v=>![1,2].includes(v))||typeof m.summarySaved!=='boolean'||typeof m.summary!=='string'||m.summary.length>10000||typeof m.notes!=='string'||m.notes.length>10000)fail();
     if(m.formation===undefined)m.formation='1-2-2-1';
     if(m.initialFormation===undefined)m.initialFormation='1-2-2-1';
@@ -124,12 +125,15 @@ export function validateState(s) {
     if(m.status!=='live'&&m.startedAt!==null)fail();
   }
   match(s.match,ids);
-  s.undoHistory??=[];s.trainings??=[];s.selectedTrainingId??='';s.swapInterval??=0;s.backupAt??=0;s.backupMatches??=0;
+  s.undoHistory??=[];s.trainings??=[];s.selectedTrainingId??='';s.swapInterval??=0;s.backupAt??=0;s.backupMatches??=0;s.backupTrainings??=0;
+  if(!Number.isInteger(s.backupTrainings)||s.backupTrainings<0)fail();
   if(!Array.isArray(s.undoHistory)||s.undoHistory.length>20||!Array.isArray(s.trainings)||s.trainings.length>500||!str(s.selectedTrainingId)||!Number.isInteger(s.swapInterval)||s.swapInterval<0||s.swapInterval>60||!num(s.backupAt)||!Number.isInteger(s.backupMatches)||s.backupMatches<0)fail();
   for(const u of s.undoHistory){if(!u||!str(u.label)||!u.before)fail();match({...s.match,...u.before},ids);}
   const trainingIds=new Set();for(const t of s.trainings){validateTraining(t);if(trainingIds.has(t.id))fail();trainingIds.add(t.id);}
   if(s.trainings.filter(t=>t.run.status==='live').length>1)fail();
   if(s.selectedTrainingId&&!trainingIds.has(s.selectedTrainingId))s.selectedTrainingId='';
+  // An unusable unfinished form must never block loading the team and its history.
+  if(!validTrainingDraft(s.trainingDraft,s.trainings))delete s.trainingDraft;
   const historyIds=new Set();
   for(const h of s.history){
     if(!h)fail();
@@ -182,5 +186,6 @@ export function reminders(s,now=Date.now()){
  swap:m.status==='live'&&s.swapInterval>0&&s.players.some(p=>p.present&&!m.lineup.includes(p.id))&&t-Math.max(lastSwap,m.swapSnoozeAt)>=s.swapInterval*60000};
 }
 export function backupDue(s,now=Date.now()){
- return s.history.length-s.backupMatches>=3||(!s.backupAt&&s.history.length>0)||(s.backupAt>0&&now-s.backupAt>=7*86400000);
+ const added=s.history.length-s.backupMatches+s.trainings.length-(s.backupTrainings??0);
+ return added>=3||(!s.backupAt&&(s.history.length>0||s.trainings.length>0))||(s.backupAt>0&&now-s.backupAt>=7*86400000);
 }

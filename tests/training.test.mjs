@@ -30,7 +30,7 @@ test('back-up bewaart training, notities en timer; corrupte toestand geweigerd',
  const s=freshState();const t=training('2026-09-18');t.notes='Ballen en pionnen';s.trainings.push(t);s.selectedTrainingId=t.id;startTraining(t,1000);
  assert.deepEqual(validateState(JSON.parse(JSON.stringify(s))),s);
  const snapshot=structuredClone(s);pauseTraining(snapshot.trainings[0],61000);assert.equal(trainingElapsed(snapshot.trainings[0],1000000),60000);
- assert.match(trainingText(t),/17:45–17:55 Warming-up/);assert.match(trainingText(t),/Ballen en pionnen/);
+ assert.match(trainingText(t),/17:45–17:55 Warming-up/);assert.doesNotMatch(trainingText(t),/Ballen en pionnen/);
  const corrupt=structuredClone(t);corrupt.run.index=4;assert.throws(()=>validateTraining(corrupt));
  const double=structuredClone(s);double.trainings.push({...structuredClone(t),id:'another'});assert.throws(()=>validateState(double));
 });

@@ -10,8 +10,8 @@ Een minimalistische webapp voor de teammanager langs de lijn. Geen account, serv
 4. Tik op **Aftrap**. Registreer goals met de grote knoppen. Tik op een veldpositie of bankspeler voor een wissel. Twee veldspelers kunnen van positie ruilen.
 5. Gebruik **Pauze** bij time-outs en rust. **2e helft** pauzeert de klok en wijzigt het helftnummer. Tik bij de hervatting op **Hervatten**. De grote klok toont de tijd in deze helft, met de totale gespeelde tijd eronder en stopt niet automatisch bij de richttijd.
 6. **Herstel: [actie]** zet de laatste wijziging terug, inclusief een verwijderd doelpunt, wissel, opstelling, formatie of helftwissel. De laatste twintig acties worden lokaal bewaard; aftrap, afronden en een nieuwe wedstrijd beginnen met een lege herstelgeschiedenis. Herstellen verandert de lopende klok niet. Een herstelde wissel corrigeert ook de speeltijd vanaf dat wisselmoment.
-7. **Wedstrijd afronden** stopt de klok en bewaart een momentopname. Daarna kun je een nieuwe wedstrijd beginnen.
-8. Bewaar regelmatig een JSON-back-up via **Mijn team → Instellingen**. Die is ook geschikt voor overzetten naar een ander toestel. Een teruggezette wedstrijd staat gepauzeerd op het moment van de export.
+7. **Wedstrijd afronden** stopt de klok en vergrendelt de eindstand. Kies zo nodig **Corrigeren**, pas de score aan en tik op **Klaar** voordat je een nieuwe wedstrijd begint.
+8. Bewaar regelmatig een JSON-back-up via **Mijn team → Instellingen**. Tik pas op **Ja, bewaard** als het bestand in je bestanden staat. De back-up is ook geschikt voor overzetten naar een ander toestel. Een teruggezette wedstrijd staat gepauzeerd op het moment van de export.
 
 Tijdens een wedstrijd kun je wel spelers toevoegen of namen aanpassen. Aanwezigheid wijzigen en spelers verwijderen kan vóór de aftrap van de volgende wedstrijd. Een keeper telt net als de andere spelers mee in de speeltijd.
 
@@ -171,3 +171,11 @@ Praktijkgrens: gelijke eindminuten zijn een richtwaarde, geen garantie bij ander
 Open **Wedstrijd → Scheidsrechter**. Stel desgewenst teamnamen, aantal periodes en minuten in. Tik op **Aftrap** en registreer goals voor thuis of uit. Het doelpunt telt meteen; vul een naam of rugnummer in of kies **Later invullen**. Via **Doelpunten** kun je makers achteraf aanpassen. Met **− Goal** herstel je een fout voor dat team.
 
 De klok toont de speeltijd van de huidige periode en stopt niet automatisch. **Volgende periode** zet de klok stil op nul; start de periode bij de aftrap. De stand blijft na **Afronden** zichtbaar tot je een nieuwe scheidsrechterswedstrijd begint. Deze wedstrijd telt niet mee bij je coachstatistieken en wordt lokaal bewaard, ook in een back-up. Er is geen aparte historie voor scheidsrechterswedstrijden.
+
+## Versie 1.9.1 — correcties, trainingen en back-ups
+
+- De eindstand is in beide standen vergrendeld. Met **Corrigeren** kun je die aanpassen. Elke wijziging wordt direct opgeslagen. **Klaar**, een ander tabblad in de app of herladen vergrendelt de stand opnieuw. De doelpuntenmaker kun je ook zonder ontgrendelen aanpassen.
+- In de scheidsrechtersstand zet **Herstel goal** de laatst verwijderde goal terug met maker, tijd en periode. Dat kan tot de volgende toegevoegde of verwijderde goal of een nieuwe wedstrijd.
+- Coachnotities staan buiten nieuwe ouderberichten en gedeelde trainingsschema’s. Bestaande, zelf bewerkte berichten blijven intact. Controleer die op oude notities. Na een wijziging in de wedstrijd krijg je een waarschuwing bij het bewerkte bericht; kies **Gecontroleerd** of laat de tekst opnieuw maken.
+- Een trainingsconcept blijft bewaard na herladen, tot je opslaat of annuleert. **Hergebruiken** neemt de oefeningen, het veld en het thema mee, zonder notities. Staat een andere training nog open, kies dan bij het starten of je de vorige hervat of afsluit.
+- **Mijn team** toont een herinnering na de eerste wedstrijd of training, drie nieuwe wedstrijden en/of trainingen of een week. Alleen een bevestigde download zet de teller terug. Het bestand bevat ook privénotities en een eventueel trainingsconcept. De app vervangt je gegevens bij terugzetten pas als het opslaan lukt.
