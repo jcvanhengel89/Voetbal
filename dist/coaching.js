@@ -1,3 +1,4 @@
+import {rotationContext,nextRotation,MINUTE,MIN_BLOCK} from './rotation.js';
 import {elapsed,minutes,setLineup,changeGame} from './model.js';
 
 export const PREFERRED_LINES={any:'Geen voorkeur',defence:'Verdediging',midfield:'Middenveld',attack:'Aanval'};
@@ -30,96 +31,139 @@ export function playingStatistics(s){
  for(const row of rows.values())row.average=row.matches?row.total/row.matches:0;
  return [...rows.values()].sort((a,b)=>a.total-b.total||a.name.localeCompare(b.name,'nl'));
 }
-export function needsKeeperChange(m){
- if(m.status!=='live'||m.half!==2)return false;
- let old=m.initialLineup[0];for(const e of m.events){if(e.at>=m.halfStartedAt)break;if(e.type==='lineup')old=e.lineup[0];}
- return !m.lineup[0]||m.lineup[0]===old;
-}
-const stamp=m=>JSON.stringify([m.id,m.half,m.formation,m.lineup,m.events.at(-1)?.id]);
-const MINUTE=60000;
-function rotationContext(s,now){
- const m=s.match,at=elapsed(m,now),halfMs=m.halfMinutes*MINUTE;
- const plannedDurationMs=m.half===2?m.halfStartedAt+halfMs:halfMs*2,remainingMs=Math.max(0,plannedDurationMs-at);
- const present=s.players.filter(p=>p.present),time=minutes(m,now),byLine=lineMinutes(m,now);
- let firstKeeperId=m.half===1?m.lineup[0]:m.initialLineup[0];
- if(m.half===2)for(const e of m.events){if(e.at>=m.halfStartedAt)break;if(e.type==='lineup')firstKeeperId=e.lineup[0];}
- const candidates=present.filter(p=>p.id!==firstKeeperId);
- // Keep this recommendation stable throughout the first half. A child initially
- // on the bench needs less field time because a full keeper half is reserved.
- candidates.sort((a,b)=>Number(m.initialLineup.includes(a.id))-Number(m.initialLineup.includes(b.id))||a.name.localeCompare(b.name,'nl')||a.id.localeCompare(b.id));
- const nextKeeperId=m.half===2&&!needsKeeperChange(m)?m.lineup[0]:candidates[0]?.id||null;
- const targetMs=present.length?plannedDurationMs*Math.min(6,present.length)/present.length:0;
- const lastExit=id=>m.events.filter(e=>e.type==='lineup'&&e.before.includes(id)&&!e.lineup.includes(id)).at(-1)?.at||0;
- const lastEntry=id=>m.events.filter(e=>e.type==='lineup'&&!e.before.includes(id)&&e.lineup.includes(id)).at(-1)?.at||0;
- const rows=present.map(p=>{
-  let reservedKeeperMs=0,availableFieldMs=remainingMs;
-  if(m.half===1){
-   if(p.id===m.lineup[0])reservedKeeperMs=Math.max(0,halfMs-at);
-   if(p.id===nextKeeperId)reservedKeeperMs+=Math.min(halfMs,remainingMs);
-  }else if(p.id===nextKeeperId)reservedKeeperMs=remainingMs;
-  reservedKeeperMs=Math.min(remainingMs,reservedKeeperMs);availableFieldMs-=reservedKeeperMs;
-  const actualMs=time[p.id]||0,remainingFieldMs=Math.max(0,targetMs-actualMs-reservedKeeperMs);
-  return {...p,actualMs,targetMs,reservedKeeperMs,remainingFieldMs,availableFieldMs,
-   slackMs:availableFieldMs-remainingFieldMs,urgency:availableFieldMs?remainingFieldMs/availableFieldMs:remainingFieldMs?Infinity:0,
-   eligibleAtMs:lastExit(p.id)+MINUTE,entryAtMs:lastEntry(p.id)+MINUTE};
- });
- return {at,plannedDurationMs,remainingMs,targetMs,rows,byLine,lastExit,lastEntry,nextKeeperId};
-}
-// Times are match-clock milliseconds: pausing never consumes the remaining plan.
-// Feasibility is a necessary per-player bound, not a promise after manual choices.
-export function playingTimePlan(s,{now=Date.now()}={}){
- const m=s.match,c=rotationContext(s,now),bench=c.rows.filter(p=>!m.lineup.includes(p.id)&&p.remainingFieldMs>1);
- const field=c.rows.filter(p=>m.lineup.slice(1).includes(p.id));
- let nextSwapAtMs=null,status=m.status==='ended'||!c.remainingMs?'complete':'unavailable';
- if(m.status==='live'&&c.remainingMs&&bench.length&&field.length){
-  // A bench player's slack is the latest possible entry that still allows its
-  // target. Leave one minute per additional batch when the bench exceeds two.
-  const benchDeadline=Math.min(...bench.map(p=>c.at+p.slackMs))-Math.max(0,Math.ceil(bench.length/2)-1)*MINUTE;
-  const deadline=Math.min(benchDeadline,...field.map(p=>c.at+p.remainingFieldMs));
-  const benchReady=Math.min(...bench.map(p=>p.eligibleAtMs)),fieldReady=Math.min(...field.map(p=>p.entryAtMs));
-  const lastBatch=m.events.filter(e=>e.type==='lineup'&&e.before[0]===e.lineup[0]&&e.before.some(id=>id&&!e.lineup.includes(id))).at(-1)?.at;
-  nextSwapAtMs=Math.max(c.at,deadline,benchReady,fieldReady,lastBatch===undefined?0:lastBatch+MINUTE);
-  if(nextSwapAtMs>=c.plannedDurationMs)nextSwapAtMs=null;
-  else status=nextSwapAtMs<=c.at+1?'due':'scheduled';
+export {needsKeeperChange} from './rotation.js';
+const stamp=s=>JSON.stringify([s.match.id,s.match.half,s.match.formation,s.match.lineup,s.match.secondKeeperId,
+ s.match.events.at(-1)?.id,s.players.filter(p=>p.present).map(p=>p.id)]);
+
+function nextAdvice(s,c,now){
+ let next=nextRotation(s,c);
+ // A keeper coming off the bench can itself balance the half-time round.
+ // Evaluate at the *scheduled* instant, not whenever the screen refreshes.
+ if(next!==null&&c.keeperSwap&&c.keeperSwap.at>Math.max(c.lastSwap,s.match.availability?.at(-1)?.at||0)){
+  const at=Math.max(c.keeperSwap.at,next);
+  const preview={players:s.players,match:{...s.match,startedAt:null,elapsed:at}};
+  if(!fieldChanges(preview,rotationContext(preview,now),2,now,true).length){
+   next=nextRotation(s,{...c,lastSwap:c.keeperSwap.at});
+  }
  }
+ if(next===null)return null;
+ if(next<=c.at+1&&!fieldChanges(s,c,2,now,true).length)return null;
+ return Math.max(c.at,next);
+}
+export function playingTimePlan(s,{now=Date.now()}={}){
+ const m=s.match,c=rotationContext(s,now),next=nextAdvice(s,c,now);
  return {plannedDurationMs:c.plannedDurationMs,elapsedMs:c.at,remainingMs:c.remainingMs,targetMinutes:c.targetMs/MINUTE,
   players:c.rows.map(({id,name,actualMs,targetMs,reservedKeeperMs,remainingFieldMs,availableFieldMs})=>({id,name,actualMs,targetMs,reservedKeeperMs,remainingFieldMs,availableFieldMs})),
-  keeper:{currentKeeperId:m.lineup[0],nextKeeperId:c.nextKeeperId,changeAtMs:m.half===1?m.halfMinutes*MINUTE:m.halfStartedAt,changeDue:needsKeeperChange(m)},
-  nextSwapAtMs,nextSwapInMs:nextSwapAtMs===null?null:Math.max(0,nextSwapAtMs-c.at),status,
-  equalityFeasible:c.rows.every(p=>p.actualMs+p.reservedKeeperMs<=c.targetMs+1&&p.remainingFieldMs<=p.availableFieldMs+1)};
+  keeper:{currentKeeperId:m.lineup[0],nextKeeperId:c.nextKeeperId,provisional:c.provisional,changeAtMs:c.halftime,changeDue:c.changeDue},
+  nextSwapAtMs:next,nextSwapInMs:next===null?null:Math.max(0,next-c.at),
+  status:m.status==='ended'||!c.remainingMs?'complete':next===null?'unavailable':next<=c.at+1?'due':'scheduled',
+  equalityFeasible:c.equalityFeasible};
+}
+
+// If a substitute takes the gloves, make a field spot for the outgoing
+// keeper. Choose a vacancy first, then a player with the most time played.
+export function keeperLineup(s,id,now=Date.now()){
+ const m=s.match,line=[...m.lineup],old=line[0],from=line.indexOf(id);
+ if(!id||id===old||!s.players.some(p=>p.id===id&&p.present))throw Error('Kies een andere aanwezige keeper.');
+ line[0]=id;
+ if(from>0)line[from]=old;
+ else if(old&&s.players.some(p=>p.present&&p.id===old)){
+  const times=minutes(m,now);
+  const slot=[1,2,3,4,5].sort((a,b)=>(line[b]?times[line[b]]||0:Infinity)-(line[a]?times[line[a]]||0:Infinity))[0];
+  line[slot]=old;
+ }
+ return line;
+}
+
+function fieldChanges(s,c,count,now,planned){
+ const m=s.match,byLine=lineMinutes(m,now),changes=[];
+ const waiting=c.rows.filter(r=>!m.lineup.includes(r.id)&&c.at-(c.lastExit.get(r.id)||0)>=MINUTE);
+ const slots=m.lineup.map((id,index)=>({id,index,row:c.byId.get(id)}))
+  .filter(x=>x.index>0&&(!x.row||c.at-(c.lastEntry.get(x.id)||0)>=MINUTE));
+ // Use up remaining bench time first for children with the most minutes
+ // still to rest. A future keeper has only the first half to take that rest.
+ const urgency=r=>r.rest/(r.availableFieldMs||1);
+ const compare=(a,b)=>Math.round((urgency(a)-urgency(b))*100000)||
+  Math.round(a.rest-b.rest)||Math.round(a.actualMs-b.actualMs);
+ waiting.sort((a,b)=>(planned?compare(a,b):a.actualMs-b.actualMs)||(c.lastExit.get(a.id)||0)-(c.lastExit.get(b.id)||0));
+ const prior=c.keeperSwap&&c.at-c.keeperSwap.at<MIN_BLOCK?c.keeperSwap.before[0]:null;
+ for(const incoming of waiting){
+  if(changes.length>=count||!slots.length)break;
+  const fit=x=>{const line=positionLine(m.formation,x.index);return (byLine[incoming.id]?.[line]||0)/MIN_BLOCK-(incoming.preferredLine===line?1:0);};
+  slots.sort((a,b)=>Number(!!a.row)-Number(!!b.row)||Number(a.id===prior)-Number(b.id===prior)||
+   (a.row&&b.row?compare(b.row,a.row):0)||fit(a)-fit(b)||a.index-b.index);
+  const out=slots[0];
+  if(planned&&out.row&&(out.id===prior||out.row.rest<=incoming.rest+1&&urgency(out.row)<=urgency(incoming)+1e-6))continue;
+  slots.shift();
+  changes.push({index:out.index,outId:out.id,inId:incoming.id});
+ }
+ return changes;
 }
 export function proposeSubstitutions(s,{count=2,keeper=false,now=Date.now()}={}){
- const m=s.match,p={matchId:m.id,stamp:stamp(m),keeper,changes:[]};if(m.status!=='live'||keeper&&m.half!==2)return p;
- const context=rotationContext(s,now),{byLine,lastExit}=context,time=minutes(m,now),players=s.players.filter(x=>x.present);
- const least=(a,b)=>(time[a.id]||0)-(time[b.id]||0)||lastExit(a.id)-lastExit(b.id)||a.name.localeCompare(b.name,'nl');
+ const m=s.match,p={matchId:m.id,stamp:stamp(s),keeper,changes:[]};
+ if(m.status!=='live'||keeper&&m.half!==2)return p;
+ const c=rotationContext(s,now);
  if(keeper){
-  const candidates=players.filter(x=>x.id!==m.lineup[0]).sort((a,b)=>Number(b.id===context.nextKeeperId)-Number(a.id===context.nextKeeperId)||least(a,b));
-  if(candidates[0])p.changes.push({index:0,outId:m.lineup[0],inId:candidates[0].id});return p;
- }
- const end=context.at,rows=new Map(context.rows.map(p=>[p.id,p]));
- const waiting=context.rows.filter(x=>!m.lineup.includes(x.id)&&end>=x.eligibleAtMs).sort((a,b)=>a.slackMs-b.slackMs||least(a,b)),used=new Set();
- for(const incoming of waiting.slice(0,Math.max(1,Math.min(2,count)))){
-  let slots=m.lineup.map((id,index)=>({id,index,time:id?(time[id]||0):Infinity,urgency:rows.get(id)?.urgency??-Infinity})).filter(x=>x.index>0&&!used.has(x.index));
-  // Rotate the whole bench; avoid immediately reversing a substitution.
-  slots=slots.filter(x=>!x.id||end>=context.lastEntry(x.id)+MINUTE);if(!slots.length)continue;
-  const min=Math.min(...slots.map(x=>x.urgency));slots=slots.filter(x=>Math.abs(x.urgency-min)<1e-9||x.urgency===min);
-  const fit=x=>{const line=positionLine(m.formation,x.index);return (byLine[incoming.id]?.[line]||0)/300000-(incoming.preferredLine===line?1:0);};
-  // Preference is worth five minutes of familiarity; variety can outweigh it.
-  slots.sort((a,b)=>fit(a)-fit(b)||b.time-a.time||a.index-b.index);
-  const out=slots[0];used.add(out.index);p.changes.push({index:out.index,outId:out.id,inId:incoming.id});
+  const id=c.nextKeeperId===m.lineup[0]?c.rows.find(x=>x.id!==m.lineup[0])?.id:c.nextKeeperId;
+  if(id)p.changes.push({index:0,outId:m.lineup[0],inId:id});
+ }else{
+  const next=nextAdvice(s,c,now);
+  p.changes=fieldChanges(s,c,Math.max(1,Math.min(2,count)),now,next!==null&&next<=c.at+1);
  }
  return p;
 }
-export function applySubstitutionProposal(s,p,now=Date.now()){
- const m=s.match;if(m.status!=='live'||!p||p.stamp!==stamp(m)||p.matchId!==m.id)throw Error('De wedstrijd of opstelling is gewijzigd. Maak een nieuw voorstel.');
+function proposalLineup(s,p,now){
+ const m=s.match;if(m.status!=='live'||!p||p.stamp!==stamp(s)||p.matchId!==m.id)throw Error('De wedstrijd of opstelling is gewijzigd. Maak een nieuw voorstel.');
  if(!Array.isArray(p.changes)||!p.changes.length||p.changes.length>(p.keeper?1:2)||p.keeper&&m.half!==2)throw Error('Geen geldige wissels gekozen.');
- const next=[...m.lineup],incoming=new Set(),positions=new Set();
+ let next=[...m.lineup];const incoming=new Set(),positions=new Set();
  for(const c of p.changes){
   if(!Number.isInteger(c.index)||c.index<0||c.index>5||(p.keeper?c.index!==0:c.index===0)||positions.has(c.index)||incoming.has(c.inId)||!s.players.some(x=>x.id===c.inId&&x.present)||c.outId!==m.lineup[c.index]||c.inId===c.outId)throw Error('Kies verschillende aanwezige spelers en posities.');
   const from=m.lineup.indexOf(c.inId);if(!p.keeper&&from!==-1)throw Error('Kies een speler van de bank.');
-  if(p.keeper&&from!==-1)next[from]=c.outId;
+  if(p.keeper)next=keeperLineup(s,c.inId,now);
   next[c.index]=c.inId;positions.add(c.index);incoming.add(c.inId);
  }
  if(new Set(next.filter(Boolean)).size!==next.filter(Boolean).length)throw Error('Een speler staat dubbel opgesteld.');
- changeGame(s,p.keeper?'keeperwissel':'wisselvoorstel',()=>setLineup(m,next,now));return next;
+ return next;
+}
+export function applySubstitutionProposal(s,p,now=Date.now()){
+ const next=proposalLineup(s,p,now);
+ changeGame(s,p.keeper?'keeperwissel':'wisselvoorstel',m=>{
+  if(p.keeper)m.secondKeeperId=next[0];
+  setLineup(m,next,now);
+ });
+ return next;
+}
+
+// Walk the same decisions as live play, on a private, stopped match clock.
+// No timer, draw, history or undo records are changed by opening the preview.
+export function rotationSchedule(s,now=Date.now()){
+ const start=elapsed(s.match,now);
+ const m={...s.match,events:[...s.match.events],startedAt:null,elapsed:start};
+ const sim={match:m,players:s.players};
+ if(m.status==='ready'){m.initialLineup=[...m.lineup];m.status='live';}
+ const first=playingTimePlan(sim,{now}),end=first.plannedDurationMs,steps=[];
+ const totals=()=>minutes(m,now);
+ const commit=(keeper,at)=>{
+  m.elapsed=at;
+  const proposal=proposeSubstitutions(sim,{keeper,now});
+  if(!proposal.changes.length)return false;
+  const before=m.lineup,lineup=proposalLineup(sim,proposal,now);
+  m.events.push({id:'preview-'+steps.length,type:'lineup',at,before,lineup});
+  m.lineup=lineup;
+  steps.push({at,keeper,changes:proposal.changes,bench:before.find(id=>id&&!lineup.includes(id))});
+  return true;
+ };
+ if(m.status!=='ended'){
+  if(first.keeper.changeDue)commit(true,start);
+  // Each iteration advances by a full block except for the single break.
+  for(let i=0;i<Math.ceil(end/MIN_BLOCK)+3&&m.elapsed<end;i++){
+   const plan=playingTimePlan(sim,{now}),next=plan.nextSwapAtMs;
+   if(m.half===1&&(next===null||plan.keeper.changeAtMs<=next+1)){
+    m.half=2;m.halfStartedAt=m.elapsed=plan.keeper.changeAtMs;
+    if(!commit(true,m.elapsed))break;
+   }else if(next===null||!commit(false,next))break;
+  }
+  m.elapsed=Math.max(start,end);
+ }
+ return {start,end,steps,totals:totals(),provisional:first.keeper.provisional};
 }

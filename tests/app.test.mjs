@@ -326,7 +326,7 @@ test('voorstel vraagt bevestiging, is aanpasbaar en wordt als één herstelbare 
 test('rust opent vrijblijvend keepervoorstel en bewaarde wedstrijd toont minuten en totalen',async()=>{
  const s=model.freshState();s.players='abcdefg'.split('').map(id=>({id,name:id,present:true}));model.setLineup(s.match,'abcdef'.split(''));model.start(s.match,0);model.pause(s.match,1500000);
  const a=app(s);a.run("actions['confirm-half']()");assert.equal(a.stored().match.half,2);assert.equal(a.stored().match.lineup[0],'a');assert.match(a.element('#dialog-content').innerHTML,/Keeper voor de tweede helft/);
- await a.emit('submit',{id:'substitution-form',data:{in0:'g',position0:'0'}});assert.equal(a.stored().match.lineup[0],'g');
+ a.run("actions['pick-keeper']({dataset:{id:'g'}});actions['confirm-keeper']()");assert.equal(a.stored().match.lineup[0],'g');
  a.run("actions['confirm-finish']()");assert.equal(a.stored().history[0].players[0].present,true);
  a.run(`actions.history({dataset:{id:'${s.match.id}'}})`);assert.match(a.element('#dialog-content').innerHTML,/Speeltijd deze wedstrijd/);assert.match(a.element('#dialog-content').innerHTML,/25:00/);
  a.run("dialog.close();navigate('team');actions['team-panel']({dataset:{panel:'statistics'}})");assert.match(a.element('#app').innerHTML,/Totale speeltijd/);assert.match(a.element('#app').innerHTML,/Gemiddeld/);
@@ -619,4 +619,150 @@ for(const paused of [true,false])test('andere '+(paused?'gepauzeerde':'lopende')
  assert.equal(finished.run.index,0);assert.ok(finished.run.elapsed>=4000);assert.equal(finished.notes,t.notes);
  assert.equal(started.run.status,'live');assert.notEqual(started.run.startedAt,null);assert.equal(started.run.index,0);
  assert.equal(saved.selectedTrainingId,next.id);
+});
+
+function keeperFixture(){
+ const s=model.freshState();
+ s.players=Array.from('abcdefgh',id=>({id,name:'Speler '+id,present:id!=='h'}));
+ model.setLineup(s.match,Array.from('abcdef'));
+ return s;
+}
+test('keeperloting trekt alleen uit vrijwilligers, bewaart de uitslag bij sluiten en wacht op bevestiging',async()=>{
+ const s=keeperFixture();model.start(s.match,0);model.pause(s.match,1500000);
+ const rolls=[0xffffffff,2]; // Reject the incomplete group; index 2 is the bench volunteer.
+ const a=app(s,'',{crypto:{getRandomValues(v){assert.ok(rolls.length);v[0]=rolls.shift();return v;}}});
+ const html=()=>a.element('#dialog-content').innerHTML;
+ a.run("actions['confirm-half']();actions['keeper-lottery']()");
+ assert.doesNotMatch(html(),/Speler [ah]/);
+ assert.match(html(),/Speler g/);assert.match(html(),/25:00/);
+ const earlier=a.stored();
+ for(const id of ['b','d','g'])await a.emit('change',{dataset:{volunteer:id},checked:true});
+ a.run("actions['draw-keeper']()");
+ assert.equal(rolls.length,0);assert.match(html(),/Uitslag loting/);
+ assert.match(html(),/Speler g/);assert.match(html(),/3 vrijwilligers/);
+ assert.match(html(),/gaat naar de bank/);assert.match(html(),/Keeperwissel bevestigen/);
+ assert.deepEqual(a.stored(),earlier);
+ a.run("actions.close();actions['suggest-keeper']()");
+ assert.match(html(),/Uitslag loting/);assert.match(html(),/Speler g/);
+ a.run("actions['confirm-keeper']()");
+ assert.equal(a.stored().match.lineup[0],'g');
+ a.run('actions.undo()');assert.deepEqual(a.stored().match.lineup,s.match.lineup);
+});
+test('wisselschema op beide schermen en waarschuwing bij een lange tweede keeperbeurt',()=>{
+ const s=keeperFixture();s.players.at(-1).present=true;
+ const a=app(s);
+ assert.match(a.element('#app').innerHTML,/data-action="rotation-schedule"/);
+ a.run("navigate('opstelling');actions['rotation-schedule']()");
+ const html=a.element('#dialog-content').innerHTML;
+ assert.match(html,/12:30/);assert.match(html,/Speler g, Speler h/);
+ assert.match(html,/nog niet vast/);assert.match(html,/37:30/);
+ assert.deepEqual(a.stored(),s);
+ a.run("actions.close();navigate('wedstrijd');actions.clock();actions.clock();state.match.elapsed=1500000;actions['confirm-half']();actions['pick-keeper']({dataset:{id:'b'}})");
+ assert.match(a.element('#dialog-content').innerHTML,/50:00/);
+ assert.equal(a.stored().match.lineup[0],'a');
+ a.run("actions['confirm-keeper']();actions['rotation-schedule']()");
+ assert.doesNotMatch(a.element('#dialog-content').innerHTML,/nog niet vast/);
+ assert.match(a.element('#app').innerHTML,/data-action="availability"/);
+});
+test('een gekozen keeper die uitvalt verdwijnt uit de planning; herstellen brengt de keuze terug',()=>{
+ const s=keeperFixture(),a=app(s);
+ a.run("actions['choose-keeper']();actions['pick-keeper']({dataset:{id:'g'}});actions['confirm-keeper']();actions.clock();actions.clock();actions['confirm-presence']({dataset:{id:'g',join:'false'}})");
+ const saved=model.validateState(a.stored());
+ assert.equal(saved.match.secondKeeperId,null);
+ const b=app(saved);b.run("actions.undo()");
+ assert.equal(b.stored().match.secondKeeperId,'g');
+ b.run("actions['confirm-half']()");
+ assert.match(b.element('#dialog-content').innerHTML,/Speler g/);
+});
+test('zonder vrijwilligers kan de coach expliciet loten onder alle andere aanwezigen',()=>{
+ const s=keeperFixture();model.start(s.match,0);model.pause(s.match,1500000);
+ const a=app(s,'',{crypto:{getRandomValues(v){v[0]=0;return v;}}});
+ a.run("actions['confirm-half']();actions['keeper-lottery']()");
+ assert.match(a.element('#dialog-content').innerHTML,/Loot onder alle 6 spelers/);
+ a.run("actions['draw-keeper']();actions['confirm-keeper']()");
+ assert.deepEqual(a.stored().match.lineup,Array.from('bacdef'));
+});
+test('vooraf een keeper kiezen, terug naar beslissen in de rust en pas bij de wissel de opstelling aanpassen',()=>{
+ const s=keeperFixture(),a=app(s);
+ a.run("actions['choose-keeper']();actions['pick-keeper']({dataset:{id:'e'}});actions['confirm-keeper']()");
+ assert.equal(a.stored().match.secondKeeperId,'e');
+ assert.deepEqual(a.stored().match.lineup,s.match.lineup);
+ const b=app(a.stored());b.run("actions['choose-keeper']();actions['defer-keeper']()");
+ assert.equal(b.stored().match.secondKeeperId,null);
+ const c=app(a.stored());c.run("actions.clock();actions['confirm-half']()");
+ assert.equal(c.stored().match.lineup[0],'a');assert.match(c.element('#dialog-content').innerHTML,/Speler e/);
+ c.run("actions['confirm-keeper']()");
+ assert.equal(c.stored().match.lineup[0],'e');
+ assert.equal(c.stored().match.lineup[4],'a');
+});
+test('keeperkiezer verwerkt een gewijzigde selectie en toont geen uitgevallen winnaar',async()=>{
+ const s=keeperFixture(),a=app(s);
+ a.run("actions['choose-keeper']();actions['keeper-lottery']()");
+ await a.emit('change',{dataset:{volunteer:'g'},checked:true});
+ a.run("actions['draw-keeper']()");
+ assert.match(a.element('#dialog-content').innerHTML,/Speler g/);
+ a.run("actions.close();setPresence('g',false);actions['choose-keeper']()");
+ assert.doesNotMatch(a.element('#dialog-content').innerHTML,/Speler g/);
+ assert.equal(a.stored().match.secondKeeperId??null,null);
+});
+
+test('aanwezigheid na aftrap: laatkomer, uitval met vervanger, herstel na herladen en historie',()=>{
+ const s=model.freshState();
+ s.players='abcdefgh'.split('').map(id=>({id,name:id.toUpperCase(),present:id!=='h'}));
+ model.setLineup(s.match,'abcdef'.split(''));model.start(s.match,0);model.pause(s.match,600000);
+ const a=app(s,'#team');
+ assert.match(a.element('#app').innerHTML,/data-action="change-presence"/);
+ a.run("actions['change-presence']({dataset:{id:'h'}})");
+ assert.match(a.element('#dialog-content').innerHTML,/Nu aansluiten/);
+ a.run("actions['confirm-presence']({dataset:{id:'h',join:'true'}});navigate('wedstrijd');actions.availability()");
+ assert.match(a.element('#dialog-content').innerHTML,/Wisselbank/);
+ a.run("state.match.elapsed+=120000;actions['change-presence']({dataset:{id:'b'}})");
+ assert.match(a.element('#dialog-content').innerHTML,/data-replace="h"/);
+ a.run("actions['confirm-presence']({dataset:{id:'b',join:'false',replace:'h'}})");
+ const b=app(a.stored());
+ assert.equal(b.run('state.match.lineup[1]'),'h');
+ assert.equal(b.run("present().some(p=>p.id==='b')"),false);
+ b.run('actions.undo()');
+ assert.equal(b.stored().match.lineup[1],'b');assert.equal(b.stored().players[1].present,true);
+ assert.equal(b.stored().players[7].present,true);
+ b.run("actions['confirm-presence']({dataset:{id:'b',join:'false',replace:'h'}});state.match.elapsed+=180000;actions['confirm-finish']();actions['confirm-new']()");
+ const saved=model.validateState(b.stored()),history=saved.history[0];
+ assert.equal(saved.players.length,8);assert.ok(saved.players.every(p=>p.present));
+ assert.equal(history.players[1].present,true);assert.equal(model.minutes(history.match).b,720000);
+ assert.equal(model.minutes(history.match).h,180000);
+ b.run("actions.history({dataset:{id:state.history[0].match.id}})");
+ assert.match(b.element('#dialog-content').innerHTML,/Uitgevallen 12:00/);
+ assert.match(b.element('#dialog-content').innerHTML,/Erbij 10:00/);
+});
+
+test('spelers toevoegen tijdens de wedstrijd: bestaand afwezig teamlid niet dupliceren',async()=>{
+ const s=model.freshState();
+ s.players=[{id:'p',name:'Piet',present:false}];model.start(s.match,0);model.pause(s.match,600000);
+ const a=app(s,'#team');
+ await a.emit('submit',{id:'add-player',data:{name:' piet '}});
+ assert.match(a.element('#dialog-content').innerHTML,/Nu aansluiten/);
+ a.run("actions['confirm-presence']({dataset:{id:'p',join:'true'}})");
+ await a.emit('submit',{id:'add-player',data:{name:'Jan'}});
+ const saved=model.validateState(a.stored());assert.equal(saved.players.length,2);
+ assert.ok(saved.players.every(p=>model.availableMs(saved,p.id)===0));
+});
+
+test('beschikbare tijd telt bank en veld, maar geen uitval of pauze; uitval keeper is herstelbaar',()=>{
+ const s=model.freshState();
+ s.players='abcdefg'.split('').map(id=>({id,name:id,present:true}));
+ model.setLineup(s.match,'abcdef'.split(''));model.start(s.match,0);
+ assert.throws(()=>model.changeAvailability(s,'b',false,'f',1000));assert.equal(s.players[1].present,true);
+ assert.equal(model.changeAvailability(s,'a',false,'c',60000),true);
+ assert.deepEqual(s.match.lineup,['c','b',null,'d','e','f']);
+ model.pause(s.match,120000);
+ model.changeAvailability(s,'a',true,null,300000);
+ assert.equal(model.availableMs(s,'a',330000),60000);assert.equal(model.availableMs(s,'g',330000),120000);
+ model.start(s.match,360000);
+ assert.equal(model.availableMs(s,'a',420000),120000);assert.equal(model.minutes(s.match,420000).a,60000);
+ model.pause(s.match,420000);model.validateState(s);
+ const invalid=structuredClone(s);invalid.match.availability[0].at=190000;
+ assert.throws(()=>model.validateState(invalid));
+ model.undoGame(s);assert.equal(s.players[0].present,false);
+ model.undoGame(s);assert.equal(s.players[0].present,true);
+ assert.deepEqual(s.match.lineup,'abcdef'.split(''));assert.equal(model.minutes(s.match).a,180000);
 });

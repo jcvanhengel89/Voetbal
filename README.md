@@ -13,7 +13,7 @@ Een minimalistische webapp voor de teammanager langs de lijn. Geen account, serv
 7. **Wedstrijd afronden** stopt de klok en vergrendelt de eindstand. Kies zo nodig **Corrigeren**, pas de score aan en tik op **Klaar** voordat je een nieuwe wedstrijd begint.
 8. Bewaar regelmatig een JSON-back-up via **Mijn team → Instellingen**. Tik pas op **Ja, bewaard** als het bestand in je bestanden staat. De back-up is ook geschikt voor overzetten naar een ander toestel. Een teruggezette wedstrijd staat gepauzeerd op het moment van de export.
 
-Tijdens een wedstrijd kun je wel spelers toevoegen of namen aanpassen. Aanwezigheid wijzigen en spelers verwijderen kan vóór de aftrap van de volgende wedstrijd. Een keeper telt net als de andere spelers mee in de speeltijd.
+Tijdens een wedstrijd kun je spelers toevoegen, hun naam aanpassen en hun aanwezigheid wijzigen. Een keeper telt net als de andere spelers mee in de speeltijd. Spelers verwijderen kan vóór de aftrap van een nieuwe wedstrijd.
 
 ## Als app en offline
 
@@ -179,3 +179,12 @@ De klok toont de speeltijd van de huidige periode en stopt niet automatisch. **V
 - Coachnotities staan buiten nieuwe ouderberichten en gedeelde trainingsschema’s. Bestaande, zelf bewerkte berichten blijven intact. Controleer die op oude notities. Na een wijziging in de wedstrijd krijg je een waarschuwing bij het bewerkte bericht; kies **Gecontroleerd** of laat de tekst opnieuw maken.
 - Een trainingsconcept blijft bewaard na herladen, tot je opslaat of annuleert. **Hergebruiken** neemt de oefeningen, het veld en het thema mee, zonder notities. Staat een andere training nog open, kies dan bij het starten of je de vorige hervat of afsluit.
 - **Mijn team** toont een herinnering na de eerste wedstrijd of training, drie nieuwe wedstrijden en/of trainingen of een week. Alleen een bevestigde download zet de teller terug. Het bestand bevat ook privénotities en een eventueel trainingsconcept. De app vervangt je gegevens bij terugzetten pas als het opslaan lukt.
+
+## Versie 1.10.0 — wisselschema, keeperloting en aanwezigheid
+
+1. Stel de eerste keeper en veldspelers op. Open **Wisselschema** bij Wedstrijd of Opstelling voor de verwachte wissels en eindminuten. De tijden lopen vanaf de aftrap. Zolang de tweede keeper niet is gekozen rekent de app met een voorbeeld. Je kunt vooraf ook zelf iemand kiezen.
+2. De klok telt af naar het volgende wisseladvies. Bevestig zelf wie erin en eruit gaat. **Over 2 minuten** stelt het advies uit met twee speelminuten. Na een wissel berekent de app de resterende verdeling opnieuw. Tussen geplande veldwissels zit minstens vijf minuten. Handmatig wisselen kan altijd.
+3. Tik bij rust op **2e helft** en bevestig. De klok blijft stil. Kies de keeper zelf of kies **Loten** en vink de vrijwilligers aan. Zonder vinkjes kun je onder alle andere aanwezige spelers loten. Iedereen in de gekozen groep heeft dezelfde kans; de huidige keeper doet niet mee. Controleer het resultaat en bevestig de wissel. De eerste keeper wordt veldspeler. Bij een keeper vanaf de bank zie je wie naar de kant gaat. Tik bij de aftrap op **Hervatten**.
+4. Kies **Aanwezigheid** bij de wisselbank of open **Mijn team → Spelers**. Meld een laatkomer aan, registreer uitval met of zonder vervanger of meld een terugkerende speler aan. De app bewaart de minuten tot het wisselmoment en houdt bij het advies rekening met de beschikbare tijd. Deze wijzigingen zijn herstelbaar.
+
+De planning is een schatting. Wie al 25 minuten speelde en de tweede helft keept, kan boven het gemiddelde uitkomen. De app verdeelt de resterende minuten dan over de andere spelers. Een plan bekijken of loten verandert geen speeltijd. Hiervoor moet je de daadwerkelijke wissels bevestigen.

@@ -14,12 +14,12 @@ export function normalizeTeamUrl(value) {
   return url.href;
 }
 export const uid = () => globalThis.crypto.randomUUID();
-export function freshMatch() { return { id:uid(), opponent:'', date:'', home:true, halfMinutes:25, half:1, elapsed:0, startedAt:null, status:'ready', halfStartedAt:0, timeouts:[], swapSnoozeAt:0, summary:'', summarySaved:false, notes:'', formation:'1-2-2-1', initialFormation:'1-2-2-1', lineup:Array(6).fill(null), initialLineup:Array(6).fill(null), events:[] }; }
+export function freshMatch() { return { id:uid(), opponent:'', date:'', home:true, halfMinutes:25, half:1, elapsed:0, startedAt:null, status:'ready', halfStartedAt:0, timeouts:[], swapSnoozeAt:0, secondKeeperId:null, summary:'', summarySaved:false, notes:'', formation:'1-2-2-1', initialFormation:'1-2-2-1', lineup:Array(6).fill(null), initialLineup:Array(6).fill(null), availability:[], events:[] }; }
 export function freshState() { return {version:VERSION, teamUrl:'', players:[], match:freshMatch(), referee:freshReferee(), history:[], undoHistory:[], trainings:[], selectedTrainingId:'', swapInterval:0, backupAt:0, backupMatches:0, backupTrainings:0}; }
 export function elapsed(m, now=Date.now()) {
   const current=m.elapsed+(m.startedAt===null?0:Math.max(0,now-m.startedAt));
   if(m.status!=='live'||m.startedAt===null)return current;
-  return Math.max(current,m.halfStartedAt||0,m.events.at(-1)?.at||0);
+  return Math.max(current,m.halfStartedAt||0,m.events.at(-1)?.at||0,m.availability?.at(-1)?.at||0);
 }
 export function score(m) { return m.events.reduce((s,e)=>{if(e.type==='goal') s[e.side]++; return s;},{us:0,them:0}); }
 function countScorers(matches,players) {
@@ -45,8 +45,46 @@ export function deleteHistory(s,id) {
  const index=s.history.findIndex(h=>h.match.id===id);
  if(index<0||(s.match.id===id&&s.match.status!=='ended'))return false;
  s.history.splice(index,1);
- if(s.match.id===id){s.match=freshMatch();s.undoHistory=[];}
+ if(s.match.id===id)resetMatch(s);
  s.backupMatches=Math.min(Math.max(0,s.backupMatches-(index<s.backupMatches?1:0)),s.history.length);
+ return true;
+}
+export function resetMatch(s) {
+ const changed=new Set(s.match.availability?.map(e=>e.id));
+ for(const p of s.players)if(changed.has(p.id))p.present=true;
+ s.match=freshMatch();s.undoHistory=[];
+}
+// Match time spent available, on the bench or on the field. The first
+// transition tells us whether this player was present at kick-off.
+export function availableMs(s,id,now=Date.now()) {
+ const end=elapsed(s.match,now);
+ let from=0,total=0,present=s.players.find(p=>p.id===id)?.present;
+ for(const e of s.match.availability||[]){
+  if(e.id!==id)continue;
+  const until=Math.min(e.at,end);
+  if(!e.present)total+=until-from;
+  from=until;present=e.present;
+ }
+ return total+(present?end-from:0);
+}
+export function changeAvailability(s,id,present,replacementId=null,now=Date.now()) {
+ const m=s.match,p=s.players.find(x=>x.id===id);
+ if(m.status!=='live'||!p||typeof present!=='boolean'||p.present===present)return false;
+ const index=m.lineup.indexOf(id),replacement=m.lineup.indexOf(replacementId);
+ if(replacementId!==null&&(present||index<0||id===replacementId||(index!==0&&replacement>=0)||!s.players.some(x=>x.id===replacementId&&x.present)))throw Error('Kies een beschikbare vervanger.');
+ if(m.availability?.length>=10000)throw Error('Maximaal aantal aanwezigheidswijzigingen bereikt.');
+ changeGame(s,present?'aansluiten':'uitvallen',()=>{
+  const at=elapsed(m,now);
+  if(!present&&index!==-1){
+   const next=[...m.lineup];
+   if(replacementId!==null&&replacement>=0)next[replacement]=null;
+   next[index]=replacementId;
+   setLineup(m,next,now);
+  }
+  (m.availability??=[]).push({id,at,present});
+  if(!present&&m.secondKeeperId===id)m.secondKeeperId=null;
+  p.present=present;
+ });
  return true;
 }
 export function minutes(m, now=Date.now()) {
@@ -75,6 +113,7 @@ export function setLineup(m, lineup, now=Date.now()) {
   if(m.status==='ready') m.initialLineup=[...lineup];
   else m.events.push({id:uid(),type:'lineup',at:elapsed(m,now),before:[...m.lineup],lineup:[...lineup]});
   m.lineup=[...lineup];
+  if(m.half===1&&m.secondKeeperId===lineup[0])m.secondKeeperId=null;
 }
 export function undo(m) {
   if(m.status==='ended') return false;
@@ -105,7 +144,17 @@ export function validateState(s) {
   const line=(l,ids)=>Array.isArray(l)&&l.length===6&&l.every(v=>v===null||(id(v)&&ids.has(v)))&&new Set(l.filter(Boolean)).size===l.filter(Boolean).length;
   function match(m,ids) {
     if(!m||!id(m.id)||!str(m.opponent)||!str(m.date)||typeof m.home!=='boolean'||!Number.isInteger(m.halfMinutes)||m.halfMinutes<1||m.halfMinutes>60||![1,2].includes(m.half)||!num(m.elapsed)||!(m.startedAt===null||num(m.startedAt))||!['ready','live','ended'].includes(m.status)||!line(m.lineup,ids)||!line(m.initialLineup,ids)||!Array.isArray(m.events)||m.events.length>10000)fail();
+    if(m.availability===undefined)m.availability=[];
+    if(!Array.isArray(m.availability)||m.availability.length>10000||(m.status==='ready'&&m.availability.length))fail();
+    const presence=new Map();let changedAt=0;
+    for(const e of m.availability){
+      if(!e||!ids.has(e.id)||!num(e.at)||e.at<changedAt||e.at>elapsed(m)+1000||typeof e.present!=='boolean'||presence.get(e.id)===e.present)fail();
+      changedAt=e.at;presence.set(e.id,e.present);
+    }
+    if(m.lineup.some(id=>presence.get(id)===false))fail();
     m.halfStartedAt??=m.half===2?Math.min(m.elapsed,m.halfMinutes*60000):0;
+    m.secondKeeperId??=null;
+    if(m.secondKeeperId!==null&&!ids.has(m.secondKeeperId))fail();
     m.timeouts??=[];m.swapSnoozeAt??=0;m.summary??='';m.summarySaved??=!!m.summary;m.notes??='';
     if(m.summaryBasis!==undefined&&(typeof m.summaryBasis!=='string'||m.summaryBasis.length>10000))fail();
     if(!num(m.halfStartedAt)||m.halfStartedAt>elapsed(m)+1000||!num(m.swapSnoozeAt)||!Array.isArray(m.timeouts)||m.timeouts.length>2||m.timeouts.some(v=>![1,2].includes(v))||typeof m.summarySaved!=='boolean'||typeof m.summary!=='string'||m.summary.length>10000||typeof m.notes!=='string'||m.notes.length>10000)fail();
@@ -125,10 +174,12 @@ export function validateState(s) {
     if(m.status!=='live'&&m.startedAt!==null)fail();
   }
   match(s.match,ids);
+  const latest=new Map(s.match.availability.map(e=>[e.id,e.present]));
+  if(s.players.some(p=>latest.has(p.id)&&latest.get(p.id)!==p.present))fail();
   s.undoHistory??=[];s.trainings??=[];s.selectedTrainingId??='';s.swapInterval??=0;s.backupAt??=0;s.backupMatches??=0;s.backupTrainings??=0;
   if(!Number.isInteger(s.backupTrainings)||s.backupTrainings<0)fail();
   if(!Array.isArray(s.undoHistory)||s.undoHistory.length>20||!Array.isArray(s.trainings)||s.trainings.length>500||!str(s.selectedTrainingId)||!Number.isInteger(s.swapInterval)||s.swapInterval<0||s.swapInterval>60||!num(s.backupAt)||!Number.isInteger(s.backupMatches)||s.backupMatches<0)fail();
-  for(const u of s.undoHistory){if(!u||!str(u.label)||!u.before)fail();match({...s.match,...u.before},ids);}
+  for(const u of s.undoHistory){if(!u||!str(u.label)||!u.before)fail();match({...s.match,availability:[],...u.before},ids);}
   const trainingIds=new Set();for(const t of s.trainings){validateTraining(t);if(trainingIds.has(t.id))fail();trainingIds.add(t.id);}
   if(s.trainings.filter(t=>t.run.status==='live').length>1)fail();
   if(s.selectedTrainingId&&!trainingIds.has(s.selectedTrainingId))s.selectedTrainingId='';
@@ -166,14 +217,21 @@ export function matchSummary(m,players=[]) {
   return `⚽ ${fixture}\n\n${m.status==='ended'?'Eindstand':'Tussenstand'}: ${sides[0].goals}–${sides[1].goals}.\n${result}${goals}\n\n${m.status==='ended'?'Bedankt voor het aanmoedigen, ouders en supporters!':'Moedig je mee aan?'} 💚`;
 }
 
-const GAME_KEYS=['lineup','initialLineup','formation','initialFormation','events','half','halfStartedAt','timeouts','swapSnoozeAt'];
+const GAME_KEYS=['lineup','initialLineup','formation','initialFormation','events','half','halfStartedAt','timeouts','swapSnoozeAt','availability','secondKeeperId'];
 export function changeGame(s,label,change){
+ s.match.availability??=[];
  const before=Object.fromEntries(GAME_KEYS.map(k=>[k,structuredClone(s.match[k])]));
  change(s.match);
  if(GAME_KEYS.some(k=>JSON.stringify(before[k])!==JSON.stringify(s.match[k]))){s.undoHistory.push({label,before});s.undoHistory=s.undoHistory.slice(-20);}
 }
 export function undoGame(s){
  const u=s.undoHistory.pop();if(!u)return false;
+ // Roll back only roster changes in this action, never player names or preferences.
+ if(u.before.availability){
+  for(const e of s.match.availability.slice(u.before.availability.length).reverse()){
+   s.players.find(p=>p.id===e.id).present=!e.present;
+  }
+ }
  for(const k of GAME_KEYS)if(Object.hasOwn(u.before,k))s.match[k]=structuredClone(u.before[k]);
  return u.label;
 }

@@ -99,6 +99,15 @@ p{line-height:1.5}
 .suggestion-buttons button{background:var(--accent-soft);color:var(--accent)}
 .rotation-advice{font-size:14px;line-height:1.5;color:var(--muted);margin:12px 0 0}
 .rotation-advice strong{color:var(--ink)}
+.rotation-advice:empty,.suggestion-buttons:empty{display:none}
+.rotation-advice{font-variant-numeric:tabular-nums;color:var(--ink);font-weight:600;margin-top:4px}
+.rotation-links{display:flex;align-items:center;justify-content:space-between;gap:0 12px;flex-wrap:wrap}
+.rotation-links button{max-width:100%;overflow-wrap:anywhere;padding-inline:0}
+.rotation-list{margin:12px 0 24px;padding:0;list-style:none}
+.rotation-list li{display:grid;grid-template-columns:58px minmax(0,1fr);gap:10px;border-bottom:1px solid var(--line);padding:12px 0;line-height:1.55;font-size:15px;overflow-wrap:anywhere}
+.rotation-list time{color:var(--accent);font-weight:700;font-variant-numeric:tabular-nums}
+.plan-note{color:#763710;background:var(--accent-soft);padding:12px;border-radius:10px;line-height:1.5;font-size:14px}
+.keeper-option .player-info strong{overflow-wrap:anywhere}
 .match-report{margin-top:8px}
 .match-report>summary{color:var(--ink)}
 .summary-button{margin:12px 0 4px;background:var(--accent-soft);color:var(--accent)}
@@ -314,3 +323,11 @@ dialog.presentation{width:100vw;max-width:none;height:100dvh;max-height:none;mar
  .ref-clock{font-size:clamp(2.75rem,9vw,4.5rem)}
  .ref-score{font-size:3rem}
 }
+/* One tap on the whole row toggles a volunteer. */
+.keeper-option{display:flex;width:100%;align-items:center;text-align:left;gap:12px;padding:8px 2px;min-height:50px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;cursor:pointer}
+.keeper-option input{width:22px;height:22px;accent-color:var(--accent);margin:0}
+.keeper-option .player-time{font-size:14px;color:var(--muted)}
+.keeper-draw{position:sticky;bottom:0;background:var(--surface);padding:10px 0}
+.keeper-result{display:grid;gap:5px;text-align:center;padding:12px 0 16px;overflow-wrap:anywhere}
+.keeper-result strong{color:var(--accent);font-size:clamp(1.75rem,8vw,2.5rem);line-height:1.2}
+.keeper-result span,.keeper-result small{color:var(--muted);font-size:14px}
