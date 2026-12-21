@@ -158,7 +158,7 @@ p{line-height:1.5}
 .player-row{display:flex;align-items:center;gap:12px;padding:16px 0;border-bottom:1px solid var(--line)}
 .player-row:last-child{border:0}
 .avatar{flex-shrink:0;width:36px;height:36px;display:grid;place-items:center;border-radius:50%;background:#e5e9e7;color:var(--ink);font-weight:700;font-size:14px}
-.absent .avatar,.absent .player-info>strong{opacity:.55}
+.absent .avatar,.absent .player-link{opacity:.55}
 .player-info{flex:1;min-width:0;overflow-wrap:anywhere}
 .player-info strong{display:block}
 .player-info small{font-size:13px;line-height:1.5;color:var(--muted)}
@@ -179,7 +179,7 @@ button.history-row small{font-size:13px;font-weight:450;margin-top:5px}
 .scorer-edit{display:block;overflow-wrap:anywhere;text-align:left}
 .history-row .scorer-edit{min-width:0;text-align:right}
 .scorer-ranking{list-style:none;margin:16px 0 0;padding:0}
-.scorer-ranking li{display:flex;align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid var(--line)}
+.scorer-ranking li{display:flex;align-items:center;gap:12px;padding:6px 0;border-bottom:1px solid var(--line)}
 .scorer-ranking li:last-child{border:0}
 .scorer-ranking li>strong{flex-shrink:0;font-variant-numeric:tabular-nums}
 .scorer-rank{width:24px;flex-shrink:0;color:var(--muted)}
@@ -331,3 +331,27 @@ dialog.presentation{width:100vw;max-width:none;height:100dvh;max-height:none;mar
 .keeper-result{display:grid;gap:5px;text-align:center;padding:12px 0 16px;overflow-wrap:anywhere}
 .keeper-result strong{color:var(--accent);font-size:clamp(1.75rem,8vw,2.5rem);line-height:1.2}
 .keeper-result span,.keeper-result small{color:var(--muted);font-size:14px}
+
+/* Preparation and player records */
+.suggest-start{margin:0 0 14px;background:var(--accent-soft);color:var(--accent)}
+.starting-keeper select,.season-picker select{min-width:0;max-width:60%;font-size:16px;text-overflow:ellipsis}
+.keep-field{margin:-6px 0 10px;font-size:14px}
+.start-bank{margin:14px 0 0;font-size:15px}
+.start-bank strong{margin-right:6px}
+.start-actions{margin-top:16px}
+.player-link{display:block;max-width:100%;padding:0;min-height:44px;background:transparent;text-align:left;overflow-wrap:anywhere;line-height:1.3}
+.player-link span,.stat-player .history-chevron{color:var(--accent)}
+#team-players .player-link{margin-block:-6px}
+.stat-player strong,.profile strong,.profile dd{font-variant-numeric:tabular-nums}
+.profile dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 12px;margin:0}
+.profile dt,.line-share small{font-size:14px;color:var(--muted)}
+.profile dd{margin:4px 0 0;font-size:clamp(22px,6.6vw,28px);font-weight:700;letter-spacing:-.03em;overflow-wrap:anywhere}
+.profile-time div:first-child dd{color:var(--accent)}
+.profile dl.profile-counts{margin-block:20px;padding-block:18px;border-block:1px solid var(--line);grid-template-columns:repeat(auto-fit,minmax(min(103px,100%),1fr))}
+.profile-counts dd{font-size:20px}
+.profile h3{margin-bottom:14px}
+.line-share{display:grid;grid-template-columns:1fr auto auto;gap:6px 14px;align-items:baseline;margin:14px 0;font-size:14px}
+.line-share .bar{grid-column:1/-1;margin:0;height:6px}
+.line-share strong{min-width:7ch;text-align:right}
+.profile .history-row small{margin-top:4px;line-height:1.45}
+.profile .history-row strong{flex-shrink:0}

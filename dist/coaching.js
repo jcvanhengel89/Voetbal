@@ -1,35 +1,12 @@
 import {rotationContext,nextRotation,MINUTE,MIN_BLOCK} from './rotation.js';
 import {elapsed,minutes,setLineup,changeGame} from './model.js';
 
-export const PREFERRED_LINES={any:'Geen voorkeur',defence:'Verdediging',midfield:'Middenveld',attack:'Aanval'};
-export function positionLine(formation,index){
- if(index===0)return 'keeper';
- if(index<3)return 'defence';
- return index<(formation==='1-2-1-2'?4:5)?'midfield':'attack';
-}
-// Integrate actual intervals, including changes in formation and goalkeeping.
-export function lineMinutes(m,now=Date.now()){
- const result={},end=elapsed(m,now);let at=0,lineup=m.initialLineup,formation=m.initialFormation||'1-2-2-1';
- const add=until=>{for(let i=0;i<lineup.length;i++){const id=lineup[i];if(!id)continue;result[id]??={keeper:0,defence:0,midfield:0,attack:0};result[id][positionLine(formation,i)]+=Math.max(0,until-at);}at=until;};
- for(const e of m.events){if(e.at>end)break;if(e.type==='lineup'||e.type==='formation'){add(e.at);if(e.type==='lineup')lineup=e.lineup;else formation=e.formation;}}
- add(end);return result;
-}
+import {positionLine,lineMinutes} from './positions.js';
+import {playerStatistics} from './statistics.js';
+export {PREFERRED_LINES,positionLine,lineMinutes} from './positions.js';
+
 export function playingStatistics(s){
- const games=new Map(s.history.map(h=>[h.match.id,h]));
- if(s.match.status==='ended')games.set(s.match.id,{match:s.match,players:games.get(s.match.id)?.players||s.players});
- const rows=new Map();
- const ensure=p=>{if(!rows.has(p.id))rows.set(p.id,{id:p.id,name:p.name,total:0,matches:0,last:null,average:0});return rows.get(p.id);};
- for(const h of games.values())for(const p of h.players)ensure(p);
- for(const p of s.players)ensure(p).name=p.name;
- const all=[...games.values()];
- for(let i=0;i<all.length;i++){
-  const h=all[i],times=minutes(h.match),used=new Set([...h.match.initialLineup,...h.match.lineup,...h.match.events.filter(e=>e.type==='lineup').flatMap(e=>e.lineup)]);
-  for(const p of h.players){const row=ensure(p),played=times[p.id]||0,attended=p.present===true||used.has(p.id)||played>0;
-   row.total+=played;if(attended)row.matches++;if(i===all.length-1&&attended)row.last=played;
-  }
- }
- for(const row of rows.values())row.average=row.matches?row.total/row.matches:0;
- return [...rows.values()].sort((a,b)=>a.total-b.total||a.name.localeCompare(b.name,'nl'));
+ return playerStatistics(s).map(({id,name,total,matches,last,average})=>({id,name,total,matches,last,average}));
 }
 export {needsKeeperChange} from './rotation.js';
 const stamp=s=>JSON.stringify([s.match.id,s.match.half,s.match.formation,s.match.lineup,s.match.secondKeeperId,

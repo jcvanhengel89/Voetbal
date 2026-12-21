@@ -17,6 +17,13 @@ test('een nieuwe worker activeert alleen op verzoek, niet tijdens installatie',a
  vm.runInNewContext(code,{URL,Request:class{constructor(path,options){this.path=path;this.cache=options.cache;}},self:{addEventListener:(t,f)=>handlers[t]=f,skipWaiting:()=>{activations++;return Promise.resolve();}},caches:{open:async()=>({addAll:async assets=>requests.push(...assets)})}});
  let completion;
  handlers.install({waitUntil:p=>completion=p});await completion;assert.equal(activations,0);assert.ok(requests.some(r=>r.path==='./training.js'));assert.ok(requests.some(r=>r.path==='./persistence.js'));assert.ok(requests.every(r=>r.cache==='reload'));
+ // Verify that the complete module graph can load from an empty offline tab.
+ const scripts=new Set(['./app.js']);
+ for(const path of scripts){
+  assert.ok(requests.some(r=>r.path===path),'Ontbreekt in offlinecache: '+path);
+  const source=readFileSync(new URL('../dist/'+path,import.meta.url),'utf8');
+  for(const [,dependency] of source.matchAll(/from ['"](\.\/[^'"]+\.js)['"]/g))scripts.add(dependency);
+ }
  handlers.message({data:{type:'ACTIVATE_UPDATE'},waitUntil:p=>completion=p});await completion;assert.equal(activations,1);
 });
 test('een gedeelde app-link met query opent offline zonder onbekende pagina’s als wedstrijd te tonen',async()=>{

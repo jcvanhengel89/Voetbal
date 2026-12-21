@@ -4,6 +4,9 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import * as model from '../dist/model.js';
 import * as training from '../dist/training.js';
+import * as format from '../dist/format.js';
+import * as starting from '../dist/starting.js';
+import * as profiles from '../dist/profiles.js';
 import * as coaching from '../dist/coaching.js';
 import * as referee from '../dist/referee.js';
 import * as persistence from '../dist/persistence.js';
@@ -12,7 +15,7 @@ const code=readFileSync(new URL('../dist/app.js',import.meta.url),'utf8').replac
 function app(initial=model.freshState(),hash='',environment={}){
  const storage=new Map([['zijlijn-v1',JSON.stringify(initial)]]),elements=new Map(),handlers={};
  const element=selector=>{if(!elements.has(selector))elements.set(selector,{innerHTML:'',textContent:'',value:'',style:{},dataset:{},open:false,classList:{values:new Set(),add(v){this.values.add(v)},remove(v){this.values.delete(v)},contains(v){return this.values.has(v)}},listeners:{},addEventListener(t,f){(this.listeners[t]??=[]).push(f)},setAttribute(){},showModal(){this.open=true;},close(){this.open=false;queueMicrotask(()=>{for(const f of this.listeners.close||[])f();});},focus(){},click(){}});return elements.get(selector);};
- const context=vm.createContext({...model,...training,...coaching,...persistence,...referee,console,URL,Blob,structuredClone,crypto,Date,JSON,Set,Map,FormData:class{constructor(form){this.data=form.data;}get(key){return this.data[key];}},navigator:{onLine:false},location:{hash},document:{documentElement:{},querySelector:element,querySelectorAll:()=>[],addEventListener:(type,fn)=>(handlers[type]??=[]).push(fn),visibilityState:'visible',createElement:()=>element('a')},window:{addEventListener(){}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},setTimeout:()=>0,clearTimeout(){},setInterval(){},fetch:async()=>{throw Error('offline');},...environment});
+ const context=vm.createContext({...model,...training,...coaching,...format,...starting,...profiles,...persistence,...referee,console,URL,Blob,structuredClone,crypto,Date,JSON,Set,Map,FormData:class{constructor(form){this.data=form.data;}get(key){return this.data[key];}},navigator:{onLine:false},location:{hash},document:{documentElement:{},querySelector:element,querySelectorAll:()=>[],addEventListener:(type,fn)=>(handlers[type]??=[]).push(fn),visibilityState:'visible',createElement:()=>element('a')},window:{addEventListener(){}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},setTimeout:()=>0,clearTimeout(){},setInterval(){},fetch:async()=>{throw Error('offline');},...environment});
  environment.beforeBoot?.(context);
  vm.runInContext(code,context);
  return {run:s=>vm.runInContext(s,context),stored:()=>JSON.parse(storage.get('zijlijn-v1')),element,emit:async(type,target)=>{for(const h of handlers[type]||[])await h({target,preventDefault(){}});}};
@@ -765,4 +768,61 @@ test('beschikbare tijd telt bank en veld, maar geen uitval of pauze; uitval keep
  model.undoGame(s);assert.equal(s.players[0].present,false);
  model.undoGame(s);assert.equal(s.players[0].present,true);
  assert.deepEqual(s.match.lineup,'abcdef'.split(''));assert.equal(model.minutes(s.match).a,180000);
+});
+
+test('basisvoorstel blijft een voorbeeld tot overnemen en beschermt de keeper na rust',async()=>{
+ const a=kickoffSetup(8,2);
+ a.run("navigate('opstelling');state.match.secondKeeperId='p7';update()");
+ const before=a.stored();
+ assert.match(a.element('#app').innerHTML,/Basisopstelling voorstellen/);
+ a.run("actions['suggest-start']()");
+ let html=a.element('#dialog-content').innerHTML;
+ assert.match(html,/Waarom deze basis/);assert.match(html,/Keeper na rust: Speler 7/);
+ assert.doesNotMatch(html,/<option value="p7"/);
+ assert.match(html,/id="keep-field" checked/);
+ await a.emit('change',{id:'start-keeper',dataset:{},value:'p2'});
+ assert.match(a.element('#dialog-content').innerHTML,/Keeper: Speler 2/);
+ a.run('actions.close()');assert.deepEqual(a.stored(),before);
+ a.run("actions['suggest-start']()");
+ await a.emit('change',{id:'keep-field',dataset:{},checked:false});
+ await a.emit('change',{id:'start-keeper',dataset:{},value:'p1'});
+ a.run("actions['use-start']()");
+ const saved=model.validateState(a.stored());
+ assert.equal(saved.match.lineup[0],'p1');assert.equal(saved.match.secondKeeperId,'p7');
+ assert.equal(new Set(saved.match.lineup).size,6);
+ assert.equal(saved.undoHistory.length,1);
+ a.run('actions.undo()');assert.deepEqual(a.stored(),before);
+ a.run("actions['suggest-start']();actions['use-start']();actions.clock()");
+ assert.equal(a.stored().match.status,'live');
+ assert.doesNotMatch(a.element('#app').innerHTML,/Basisopstelling voorstellen/);
+});
+
+test('spelerskaart per seizoen verzamelt de juiste linies, wedstrijden en goals; klok overschrijft de kaart niet',async()=>{
+ const s=model.freshState();
+ s.players=[{id:'p',name:'A&B <Speler>',present:true}];
+ for(const [date,index] of [['2026-03-21T09:00',0],['2026-09-10T09:00',5],['',2]]){
+  const match=model.freshMatch();
+  model.setLineup(match,match.lineup.map((id,i)=>index===i?'p':null));
+  Object.assign(match,{date,opponent:'Team <'+index+'>',status:'ended',elapsed:1200000});
+  if(index!==0)match.events=[{id:'goal'+index,type:'goal',at:10,side:'us',scorerId:'p'}];
+  s.history.push({match,players:structuredClone(s.players)});
+ }
+ const a=app(s,'#team');
+ assert.match(a.element('#app').innerHTML,/Statistieken van A&amp;B &lt;Speler&gt;/);
+ a.run("actions['player-profile']({dataset:{id:'p'}})");
+ let html=a.element('#dialog-content').innerHTML;
+ assert.match(html,/60:00/);assert.match(html,/Zonder datum/);
+ assert.doesNotMatch(html,/<Speler>|data-bar=|data-time=/);
+ await a.emit('change',{id:'profile-season',value:'2025',dataset:{id:'p'}});
+ html=a.element('#dialog-content').innerHTML;
+ assert.match(html,/Gekeept<\/dt><dd>1/);assert.match(html,/Team &lt;0&gt;/);
+ assert.doesNotMatch(html,/Team &lt;5&gt;|Team &lt;2&gt;/);
+ a.run("actions.close();actions['team-panel']({dataset:{panel:'statistics'}})");
+ await a.emit('change',{id:'stats-season',dataset:{},value:'2026'});
+ assert.match(a.element('#app').innerHTML,/1 goal</);
+ a.run("actions['player-profile']({dataset:{id:'p'}});tick()");
+ html=a.element('#dialog-content').innerHTML;
+ assert.match(html,/Aanval<\/span><small>100%/);assert.match(html,/Team &lt;5&gt;/);
+ assert.doesNotMatch(html,/Team &lt;0&gt;|Team &lt;2&gt;/);
+ assert.deepEqual(a.stored(),s);
 });

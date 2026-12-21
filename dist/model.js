@@ -32,13 +32,13 @@ function countScorers(matches,players) {
   return {players:[...counts].map(([id,goals])=>({id,name:names.get(id),goals})).sort((a,b)=>b.goals-a.goals||a.name.localeCompare(b.name,'nl')||a.id.localeCompare(b.id)),unknown};
 }
 export function goalScorers(m,players) {return countScorers([m],players);}
-export function topScorers(s) {
+export function topScorers(s,include=()=>true) {
   const matches=new Map(s.history.map(h=>[h.match.id,h.match])),players=new Map();
   for(const h of s.history)for(const p of h.players)players.set(p.id,p);
   for(const p of s.players)players.set(p.id,p);
   // The current finished match can also be in history; its latest correction wins.
   matches.set(s.match.id,s.match);
-  return countScorers([...matches.values()],[...players.values()]);
+  return countScorers([...matches.values()].filter(include),[...players.values()]);
 }
 // Remove the finished current copy too, so deleted goals cannot keep counting.
 export function deleteHistory(s,id) {
