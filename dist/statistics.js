@@ -1,3 +1,4 @@
+import {linkedReferees} from './referee.js';
 import {elapsed} from './model.js';
 import {lineMinutes} from './positions.js';
 
@@ -23,6 +24,7 @@ export function seasonKey({date}){
 
 export function seasons(s){
  const keys=new Set(finishedGames(s).map(h=>seasonKey(h.match)));
+ for(const m of linkedReferees(s))keys.add(seasonKey(m));
  const undated=keys.delete('undated');
  const years=[...keys].sort((a,b)=>b-a);
  if(undated)years.push('undated');
@@ -77,12 +79,13 @@ function gameStatistics({match:m,players}){
 // All durations in milliseconds. An unused substitute counts for the
 // attendance-based average, but not for the number of matches played.
 export function playerStatistics(s,{season}={}){
- const all=finishedGames(s),rows=new Map(),names=new Map();
+ const all=finishedGames(s),rows=new Map(),names=new Map(),linked=linkedReferees(s);
+ for(const m of linked)for(const p of m.players)names.set(p.id,p.name);
  for(const h of all)for(const p of h.players)names.set(p.id,p.name);
  for(const p of s.players)names.set(p.id,p.name);
  function rowFor(id){
   if(!rows.has(id))rows.set(id,{id,name:names.get(id),total:0,matches:0,last:null,average:0,played:0,
-   missed:0,starts:0,keeperMatches:0,goals:0,lines:emptyLines(),games:[]});
+   missed:0,starts:0,keeperMatches:0,goals:0,refereeGoals:0,lines:emptyLines(),games:[]});
   return rows.get(id);
  }
  for(const p of s.players)rowFor(p.id);
@@ -100,6 +103,16 @@ export function playerStatistics(s,{season}={}){
    if(h===selected.at(-1)&&game.attended)row.last=game.minutes;
    row.goals+=game.goals;
    for(const line of Object.keys(row.lines))row.lines[line]+=game.lines[line];
+  }
+ }
+ // Only goals cross over. In particular these games must not enter the
+ // attendance, formation, starting-lineup or playing-time samples.
+ for(const m of linked){
+  if(season!=null&&seasonKey(m)!==season)continue;
+  for(const g of m.goals)if(g.side===m.teamSide&&g.scorerId){
+   const row=rowFor(g.scorerId);
+   row.goals++;
+   row.refereeGoals++;
   }
  }
  for(const row of rows.values())if(row.matches)row.average=row.total/row.matches;

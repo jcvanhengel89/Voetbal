@@ -1,4 +1,4 @@
-import {freshReferee,validateReferee} from './referee.js';
+import {freshReferee,validateReferee,linkedReferees} from './referee.js';
 import {validateTraining,validTrainingDraft} from './training.js';
 export const VERSION = 1;
 export const FORMATIONS = {
@@ -15,7 +15,7 @@ export function normalizeTeamUrl(value) {
 }
 export const uid = () => globalThis.crypto.randomUUID();
 export function freshMatch() { return { id:uid(), opponent:'', date:'', home:true, halfMinutes:25, half:1, elapsed:0, startedAt:null, status:'ready', halfStartedAt:0, timeouts:[], swapSnoozeAt:0, secondKeeperId:null, summary:'', summarySaved:false, notes:'', formation:'1-2-2-1', initialFormation:'1-2-2-1', lineup:Array(6).fill(null), initialLineup:Array(6).fill(null), availability:[], events:[] }; }
-export function freshState() { return {version:VERSION, teamUrl:'', players:[], match:freshMatch(), referee:freshReferee(), history:[], undoHistory:[], trainings:[], selectedTrainingId:'', swapInterval:0, backupAt:0, backupMatches:0, backupTrainings:0}; }
+export function freshState() { return {version:VERSION, teamUrl:'', players:[], match:freshMatch(), referee:freshReferee(), refereeHistory:[], backupReferees:0, history:[], undoHistory:[], trainings:[], selectedTrainingId:'', swapInterval:0, backupAt:0, backupMatches:0, backupTrainings:0}; }
 export function elapsed(m, now=Date.now()) {
   const current=m.elapsed+(m.startedAt===null?0:Math.max(0,now-m.startedAt));
   if(m.status!=='live'||m.startedAt===null)return current;
@@ -34,11 +34,14 @@ function countScorers(matches,players) {
 export function goalScorers(m,players) {return countScorers([m],players);}
 export function topScorers(s,include=()=>true) {
   const matches=new Map(s.history.map(h=>[h.match.id,h.match])),players=new Map();
+  const linked=linkedReferees(s,true).filter(include);
+  for(const m of linked)for(const p of m.players)players.set(p.id,p);
   for(const h of s.history)for(const p of h.players)players.set(p.id,p);
   for(const p of s.players)players.set(p.id,p);
   // The current finished match can also be in history; its latest correction wins.
   matches.set(s.match.id,s.match);
-  return countScorers([...matches.values()].filter(include),[...players.values()]);
+  const goals=linked.map(m=>({events:m.goals.filter(g=>g.side===m.teamSide).map(g=>({type:'goal',side:'us',scorerId:g.scorerId}))}));
+  return countScorers([...matches.values()].filter(include).concat(goals),[...players.values()]);
 }
 // Remove the finished current copy too, so deleted goals cannot keep counting.
 export function deleteHistory(s,id) {
@@ -129,6 +132,16 @@ export function validateState(s) {
   const num=v=>Number.isFinite(v)&&v>=0;
   if(!s||s.version!==1||!Array.isArray(s.players)||s.players.length>100||!Array.isArray(s.history)||s.history.length>1000) fail();
   s.referee=s.referee===undefined?freshReferee():validateReferee(s.referee);
+  if(s.timeSound!==undefined&&typeof s.timeSound!=='boolean')fail();
+  if(s.refereeHistory===undefined)s.refereeHistory=[];
+  if(s.backupReferees===undefined)s.backupReferees=0;
+  if(!Array.isArray(s.refereeHistory)||s.refereeHistory.length>1000||!Number.isInteger(s.backupReferees)||s.backupReferees<0)fail();
+  const linkedIds=new Set(s.referee.teamSide&&s.referee.status!=='ready'?[s.referee.id]:[]);
+  for(const m of s.refereeHistory){
+   validateReferee(m);
+   if(!m.teamSide||m.status!=='ended'||linkedIds.has(m.id))fail();
+   linkedIds.add(m.id);
+  }
   s.teamUrl=normalizeTeamUrl(s.teamUrl===undefined?'':s.teamUrl);
   function roster(players,presentRequired) {
     if(!Array.isArray(players))fail();
@@ -244,6 +257,7 @@ export function reminders(s,now=Date.now()){
  swap:m.status==='live'&&s.swapInterval>0&&s.players.some(p=>p.present&&!m.lineup.includes(p.id))&&t-Math.max(lastSwap,m.swapSnoozeAt)>=s.swapInterval*60000};
 }
 export function backupDue(s,now=Date.now()){
- const added=s.history.length-s.backupMatches+s.trainings.length-(s.backupTrainings??0);
- return added>=3||(!s.backupAt&&(s.history.length>0||s.trainings.length>0))||(s.backupAt>0&&now-s.backupAt>=7*86400000);
+ const referees=linkedReferees(s).length;
+ const added=referees-(s.backupReferees??0)+s.history.length-s.backupMatches+s.trainings.length-(s.backupTrainings??0);
+ return added>=3||(!s.backupAt&&(referees>0||s.history.length>0||s.trainings.length>0))||(s.backupAt>0&&now-s.backupAt>=7*86400000);
 }

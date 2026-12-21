@@ -2,8 +2,8 @@
 :root {
  font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
  font-size:100%;font-synthesis:none;color-scheme:light;
- --ink:#242b2f;--muted:#626b70;--line:#dde0e1;--background:#f5f6f5;
- --accent:#b64b14;--accent-soft:#fff0e5;--surface:#fff;--field:#34453f;
+ --ink:#1d252a;--muted:#505b61;--line:#dde0e1;--background:#f5f6f5;
+ --accent:#ac410d;--accent-soft:#fff0e5;--surface:#fff;--field:#34453f;
  color:var(--ink);background:var(--background);
 }
 *{box-sizing:border-box}
@@ -57,8 +57,8 @@ p{line-height:1.5}
 /* The score is the single strong surface on match day. */
 .scoreboard{--focus:#ffd3b4;background:#242d31;color:#fff;border-radius:18px;padding:20px;margin:0 0 10px}
 .scoreboard .card-head{margin-bottom:14px}
-.scoreboard .muted{color:#c6cdd0}
-.scoreboard .pill{color:#dce2e3}
+.scoreboard .muted{color:#e2e8eb}
+.scoreboard .pill{color:#f2f6f7}
 .match-status:before{content:"";display:inline-block;height:7px;width:7px;background:#bbc3c5;border-radius:50%;margin-right:6px}
 .match-status.running:before{background:#f4ad77}
 .score-line{display:grid;grid-template-columns:minmax(0,1fr) 22px minmax(0,1fr);align-items:center;gap:8px;text-align:center;margin:12px 0 18px}
@@ -84,7 +84,7 @@ p{line-height:1.5}
 .goal-minus{width:44px;background:transparent;color:#ced6d9;font-size:25px;font-weight:400}
 .timer{border-top:1px solid #ffffff25;padding-top:16px;text-align:center}
 .clock{font-size:42px;font-weight:650;line-height:1.15;letter-spacing:-1px;font-variant-numeric:tabular-nums}
-.timer-label{font-size:13px;line-height:1.45;color:#c8d0d3;margin:7px 0 14px}
+.timer-label{font-size:13px;line-height:1.45;color:#e1e9ed;margin:7px 0 14px}
 .scoreboard .primary{background:#fff;color:var(--ink)}
 .scoreboard .ghost{background:#ffffff15;color:#fff}
 .match-tools{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap}
@@ -225,7 +225,7 @@ dialog:not(.presentation) #dialog-content{padding:20px}
 .dialog-head{position:sticky;top:0;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:12px;background:#fff;margin:-20px -20px 20px;padding:14px 20px;border-bottom:1px solid var(--line);isolation:isolate}
 .dialog-head h2{font-size:20px}
 .close{width:44px;min-height:44px;padding:0;font-size:26px;flex-shrink:0;background:transparent;color:var(--muted)}
-#toast{position:fixed;bottom:calc(90px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:30;display:none;max-width:90%;width:max-content;padding:13px 18px;background:var(--ink);color:#fff;border-radius:10px;font-size:14px;line-height:1.5}
+#toast{pointer-events:none;position:fixed;bottom:calc(90px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:30;display:none;max-width:90%;width:max-content;padding:13px 18px;background:var(--ink);color:#fff;border-radius:10px;font-size:14px;line-height:1.5}
 .warning,.reminder,.backup-notice{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:14px;background:#fff0dc;border-radius:10px;margin-bottom:16px;font-size:14px;line-height:1.5;color:#674310}
 .warning span,.reminder span,.backup-notice span{flex:1 1 180px}
 .warning button,.reminder button,.backup-notice button{min-height:44px;background:#ffffff99;padding:8px 12px;font-size:13px;color:inherit}
@@ -302,7 +302,8 @@ dialog.presentation{width:100vw;max-width:none;height:100dvh;max-height:none;mar
 .ref-team{min-width:0;display:grid;grid-row:1/6;grid-template-rows:subgrid;align-items:stretch}
 .ref-team:first-child{grid-column:1}
 .ref-team:last-child{grid-column:3}
-.ref-team-name{font-size:.875rem;overflow-wrap:anywhere;align-self:center}
+.ref-team-name{font-size:.9375rem;overflow-wrap:anywhere;align-self:center}
+.ref-team.our-team .ref-team-name{color:#ffb8b0}
 .ref-score{font-size:clamp(2.75rem,14vw,5rem)}
 .ref-divider{grid-row:3;grid-column:2;align-self:center;color:#aab8bd;font-size:1.4rem}
 .ref-goal{min-height:76px;font-size:1.35rem;background:#ab4110;padding-inline:8px}
@@ -355,3 +356,75 @@ dialog.presentation{width:100vw;max-width:none;height:100dvh;max-height:none;mar
 .line-share strong{min-width:7ch;text-align:right}
 .profile .history-row small{margin-top:4px;line-height:1.45}
 .profile .history-row strong{flex-shrink:0}
+
+/* High contrast in daylight, especially at arm's length. */
+#timer-label.time-up,#ref-status.time-up,#training-timer-label.time-up{
+ background:#ffdf99;color:#272017;font-weight:750;border-radius:8px;
+ padding:10px 12px;font-size:1rem;line-height:1.35;text-align:center
+}
+.focus-button,.exit-focus{
+ display:flex;align-items:center;justify-content:center;gap:8px;font-size:1rem;
+ font-weight:650;min-height:44px;background:transparent
+}
+.focus-button{width:100%;margin-bottom:10px;color:var(--accent);background:var(--accent-soft)}
+.focus-button svg{width:18px;height:18px}
+.match-focus,.match-focus body,.focus-board{background:#121c22}
+.match-focus .top,.match-focus .bottom{display:none}
+.match-focus main{margin:0 auto;padding:0;max-width:1120px}
+.match-focus #storage-status:not(:empty){padding:12px}
+.focus-board{
+ display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto auto;
+ align-items:center;min-height:100vh;min-height:100dvh;
+ max-width:640px;margin:auto;border-radius:0;
+ padding:max(8px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))
+}
+.focus-board .card-head{margin:0;gap:6px}
+.focus-half{color:#fff;font-size:1rem;font-weight:650}
+.exit-focus{color:#ffbd90;padding:0 4px 0 12px}
+.exit-focus span{font-size:1.7rem;font-weight:500}
+.focus-board .score-line{gap:4px;margin:12px 0 16px}
+.focus-board .team-owner,.focus-board .team-name{font-size:1rem}
+.focus-board .team-owner{color:#fff}
+.focus-board .our-team .team-owner{color:#ffb1a7}
+.focus-board .team-name{font-weight:700}
+.focus-board .score-value{font-size:clamp(3.75rem,min(19vw,12dvh),7.5rem);font-weight:750}
+.focus-board .score-controls{gap:4px}
+.focus-board .score-controls button{min-height:54px}
+.focus-board .goal{background:#394b56;font-size:1rem}
+.focus-board .goal.us{background:#ae420a}
+.focus-board .goal-minus{color:white;background:#ffffff0d}
+.focus-board .timer{padding-top:12px}
+.focus-board .clock{font-size:clamp(3.6rem,min(19vw,10dvh),6.5rem);font-weight:750;line-height:1.05;letter-spacing:-.04em}
+.focus-board .timer-label{margin:6px 0 12px;color:#e3edf3;font-size:.95rem;font-variant-numeric:tabular-nums}
+.focus-board .row{gap:8px}
+.focus-board .row button{min-height:56px;padding:8px;font-size:1.1rem}
+#focus-advice{display:grid;gap:4px;text-align:center;min-width:0}
+#focus-advice:not(:empty){margin-top:14px}
+.focus-next,.focus-empty{font-size:1rem;text-align:center;overflow-wrap:anywhere}
+.focus-empty{color:#d8e1e6;padding:8px}
+.focus-next{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:14px;color:#fff;background:#23333d}
+.focus-next strong{font-size:clamp(1.15rem,5vw,1.5rem);color:#ffc49c;font-variant-numeric:tabular-nums}
+.focus-next small{display:flex;justify-content:center;flex-wrap:wrap;gap:3px 14px;font-size:1rem;font-weight:550;line-height:1.35}
+.focus-next.due,.focus-next.due strong{color:#231f1c;background:#ffb376}
+.focus-delay{padding:10px;color:#fff;background:transparent;min-height:44px}
+@media(min-width:640px) and (orientation:landscape){
+ .focus-board{max-width:none;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto 1fr auto;column-gap:4vw}
+ .focus-board .card-head,#focus-advice{grid-column:1/-1}
+ .focus-board .timer{border:0;padding:0}
+ .focus-board .clock{font-size:clamp(3rem,9vw,6.5rem)}
+ .focus-board .score-value{font-size:clamp(3rem,9vw,7.5rem)}
+ .focus-board .score-line{margin:6px 0}
+ .focus-board .row button{font-size:1rem;min-height:48px}
+ #focus-advice:not(:empty){margin-top:6px;grid-template-columns:minmax(0,1fr) auto}
+ .focus-next{padding:10px}
+ .focus-next strong{font-size:1.125rem}
+ .focus-next:only-child,.focus-empty{grid-column:1/-1}
+}
+@media(max-height:650px){
+ .focus-board .score-value,.focus-board .clock{font-size:3.25rem}
+ .focus-board .score-line{margin:4px 0 8px}
+ .focus-board .score-controls button,.focus-board .row button{min-height:46px}
+ .focus-board .team-name,.focus-board .team-owner,.focus-next small{font-size:.875rem}
+ .focus-board .timer{padding-top:6px}
+ .focus-next{padding:10px}
+}

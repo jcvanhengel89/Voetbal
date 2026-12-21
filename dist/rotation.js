@@ -5,12 +5,10 @@ export const MIN_BLOCK=5*MINUTE;
 
 export function needsKeeperChange(m){
  if(m.status!=='live'||m.half!==2)return false;
- let old=m.initialLineup[0];
- for(const e of m.events){
-  if(e.at>=m.halfStartedAt)break;
-  if(e.type==='lineup')old=e.lineup[0];
- }
- return !m.lineup[0]||m.lineup[0]===old;
+ if(!m.lineup[0])return true;
+ // A keeper was already picked at the break even if the original keeper
+ // later returns to replace an injured teammate.
+ return !m.events.some(e=>e.type==='lineup'&&e.at>=m.halfStartedAt&&e.lineup[0]&&e.lineup[0]!==e.before[0]);
 }
 
 // Divide the remaining player-minutes in proportion to each child's time

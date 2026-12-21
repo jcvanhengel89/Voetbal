@@ -1,3 +1,4 @@
+import {linkedReferees} from './referee.js';
 import {esc,clock} from './format.js';
 import {topScorers} from './model.js';
 import {playerStatistics,seasons,seasonKey} from './statistics.js';
@@ -21,7 +22,7 @@ function scorers(s,season){
   return `<li><span class="scorer-rank">${rank}.</span><button class="player-link player-info" data-action="player-profile" data-id="${esc(p.id)}">${esc(p.name)} <span aria-hidden="true">›</span></button><strong>${p.goals} ${p.goals===1?'goal':'goals'}</strong></li>`;
  }).join('');
  return `<section class="card"><h2>Topscorers</h2>
-  ${s.match.status==='live'&&include(s.match)?'<p class="hint">Inclusief de lopende wedstrijd. De spelersoverzichten tellen die pas na het afronden mee.</p>':''}
+  ${s.match.status==='live'&&include(s.match)||s.referee?.teamSide&&s.referee.status==='live'&&include(s.referee)?'<p class="hint">Inclusief de lopende wedstrijd. De spelersoverzichten tellen die pas na het afronden mee.</p>':''}
   ${list?`<ol class="scorer-ranking">${list}</ol>`:'<p class="muted small">Nog geen doelpuntenmakers geregistreerd.</p>'}
   ${totals.unknown?`<p class="hint">Nog zonder maker: ${totals.unknown} ${totals.unknown===1?'doelpunt':'doelpunten'}. Vul de maker aan bij Wedstrijdverloop of Historie.</p>`:''}</section>`;
 }
@@ -59,18 +60,20 @@ export function playerProfile(s,id,season){
  const keys=seasons(s);
  if(!keys.includes(season))season=null;
  const p=playerStatistics(s,{season}).find(row=>row.id===id);
- const name=p?.name??s.history.flatMap(h=>h.players).findLast(x=>x.id===id)?.name;
+ const name=p?.name??s.history.flatMap(h=>h.players).findLast(x=>x.id===id)?.name??
+  linkedReferees(s,true).flatMap(m=>m.players).findLast(x=>x.id===id)?.name;
  if(!name)return null;
  const picker=seasonControl(keys,season,id);
- if(!p?.games.length)return {name,html:picker+'<p class="muted">Geen afgeronde wedstrijden voor deze speler in dit overzicht.</p>'};
+ if(!p?.games.length&&!p?.goals)return {name,html:picker+'<p class="muted">Geen afgeronde wedstrijden voor deze speler in dit overzicht.</p>'};
  const counts=[['Gespeeld',p.played],['Gemist',p.missed],['Basisplaatsen',p.starts],['Gekeept',p.keeperMatches],['Doelpunten',p.goals],['Aanwezig',p.matches]];
  const unknown=p.games.some(g=>g.attended===null);
  return {name,html:`${picker}<div class="profile">
   <dl class="profile-time"><div><dt>Totale speeltijd</dt><dd>${clock(p.total)}</dd></div><div><dt>Gemiddeld</dt><dd>${p.matches?clock(p.average):'—'}</dd></div></dl>
   <p class="hint">Min:sec, inclusief keepen. Het gemiddelde telt alle afgeronde wedstrijden waarin de speler aanwezig was.</p>
   <dl class="profile-counts">${counts.map(([title,value])=>`<div><dt>${title}</dt><dd>${value}</dd></div>`).join('')}</dl>
+  ${p.refereeGoals?`<p class="hint">${p.refereeGoals} ${p.refereeGoals===1?'doelpunt komt':'doelpunten komen'} uit de scheidsrechtersstand. Die wedstrijden tellen alleen mee voor doelpunten.</p>`:''}
   ${distribution(p)}
-  <details><summary>Wedstrijden (${p.games.length})</summary>${[...p.games].reverse().map(playerMatch).join('')}</details>
+  ${p.games.length?`<details><summary>Wedstrijden (${p.games.length})</summary>${[...p.games].reverse().map(playerMatch).join('')}</details>`:''}
   <p class="hint">Gemist = afwezig. Gekeept telt één keer per wedstrijd.${unknown?' Wedstrijden zonder bekende aanwezigheid tellen niet mee als gemist.':''}</p>
  </div>`};
 }

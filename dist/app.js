@@ -1,15 +1,21 @@
+import {timeSignals,createSignalMonitor,createChime} from './signals.js';
+import {matchBoard,swapCountdown,nextChange,focusAdvice} from './match-screen.js';
+import {refereeScorerLabel,refereeSettingsContent,refereeScorerContent,refereeLogContent,refereeHistorySection} from './referee-ui.js';
 import {clock,initials,esc} from './format.js';
 import {suggestStartingLineup,applyStartingLineup} from './starting.js';
 import {statisticsPanel,playerProfile,parseSeason} from './profiles.js';
-import {freshReferee,refereeElapsed,refereeTeam,validateReferee,pauseReferee,toggleRefereeClock,nextRefereePeriod,finishReferee,refereeGoal,removeRefereeGoal,restoreRefereeGoal,scoreEditable} from './referee.js';
+import {linkedReferees,newRefereeGame,deleteRefereeHistory,assignRefereeScorer,refereeElapsed,refereeTeam,validateReferee,pauseReferee,toggleRefereeClock,nextRefereePeriod,finishReferee,refereeGoal,removeRefereeGoal,restoreRefereeGoal,scoreEditable} from './referee.js';
 import {PREFERRED_LINES,playingTimePlan,proposeSubstitutions,applySubstitutionProposal,needsKeeperChange,keeperLineup,rotationSchedule} from './coaching.js';
 import {createPersistence} from './persistence.js';
-import {BLOCKS,defaultStart,createTraining,schedule,trainingElapsed,startTraining,pauseTraining,finishTraining,nextBlock,trainingText,makeTrainingDraft} from './training.js';
+import {trainingDateLabel,trainingScreen,finishTrainingPrompt} from './training-ui.js';
+import {BLOCKS,defaultStart,createTraining,trainingElapsed,startTraining,pauseTraining,finishTraining,nextBlock,trainingText,makeTrainingDraft} from './training.js';
 import {freshState,uid,elapsed,score,matchSides,minutes,start,pause,setLineup,setFormation,positionNames,FORMATIONS,normalizeTeamUrl,undo,validateState,removeGoal,matchSummary,changeGame,undoGame,reminders,backupDue,deleteHistory,changeAvailability,resetMatch} from './model.js';
-const APP_VERSION='1.11.0';
+const APP_VERSION='1.12.0';
 const KEY='zijlijn-v1', $=s=>document.querySelector(s), app=$('#app'), dialog=$('#dialog');
 let state=freshState(), storageError='', tab=location.hash.slice(1)||'wedstrijd', toastTimer, wakeLock=null, wakePending=false, presentationOpen=false, presentationFullscreen=false;
 let swRegistration, waitingWorker, updateCheck='Nog niet gecontroleerd', latestVersion='', lastUpdateCheck=0, checkingUpdate=false;
+let matchFocus=false,focusFullscreen=false;
+const signalMonitor=createSignalMonitor(),chime=createChime();
 const persistence=createPersistence(()=>localStorage,KEY);
 state=persistence.load(state,validateState);storageError=persistence.error;
 const name=id=>state.players.find(p=>p.id===id)?.name||'Lege plek';
@@ -49,13 +55,12 @@ function navigate(next){
 }
 function render(){
  if(!views.includes(tab))tab='wedstrijd';
+ if(matchFocus&&(tab!=='wedstrijd'||state.match.status!=='live'))stopMatchFocus();
  const referee=tab==='scheidsrechter';
+ document.documentElement.classList?.toggle('match-focus',matchFocus);
  document.documentElement.classList?.toggle('referee-mode',referee);
  document.querySelectorAll('[data-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.tab===tab);b.setAttribute('aria-current',b.dataset.tab===tab?'page':'false');});
  app.innerHTML=`<div id="storage-status">${storageNotice()}</div>`+(tab==='wedstrijd'?matchView():tab==='opstelling'?lineupView():tab==='training'?trainingView():referee?refereeView():teamView());tick();
-}
-function refereeScorerLabel(value){
- return !value?'Maker onbekend':/^\d+$/.test(value)?'Rugnummer '+value:value;
 }
 function refereeView(){
  const m=state.referee,ready=m.status==='ready',ended=m.status==='ended',running=m.startedAt!==null;
@@ -64,14 +69,14 @@ function refereeView(){
  for(const goal of m.goals)counts[goal.side]++;
  const side=key=>{
   const label=esc(refereeTeam(m,key));
-  return `<div class="ref-team"><span class="ref-side">${key==='home'?'Thuis':'Uit'}</span><strong class="ref-team-name">${m[key]?label:'&nbsp;'}</strong>
+  return `<div class="ref-team${m.teamSide===key?' our-team':''}"><span class="ref-side">${key==='home'?'Thuis':'Uit'}</span><strong class="ref-team-name">${m[key]||m.teamSide===key?label:'&nbsp;'}</strong>
     <strong class="ref-score" aria-label="Score ${label}: ${counts[key]}">${counts[key]}</strong>
     ${locked?'':`<button class="primary ref-goal" data-action="ref-goal" data-side="${key}" aria-label="Doelpunt voor ${label}" ${ready?'disabled':''}>+ Goal</button>
     <button class="ref-minus" data-action="ref-minus" data-side="${key}" aria-label="Laatste doelpunt van ${label} verwijderen" ${counts[key]?'':'disabled'}>− Goal</button>`}</div>`;
  };
  return `<div class="single referee-screen">
   <div class="ref-header"><button class="text-button" data-action="ref-exit">‹ Wedstrijd</button><button class="text-button" data-action="ref-settings">${ready?'Instellen':'Teamnamen'}</button></div>
-  <div class="heading"><h1>Scheidsrechter</h1></div>
+  <div class="heading"><h1>Scheidsrechter</h1>${m.teamSide?'<span class="pill">JO10-8 gekoppeld</span>':''}</div>
   <section class="ref-board" aria-label="Scheidsrechtersklok en score">
    <div class="ref-timer"><span class="ref-period">${m.periods===2?`${m.period}e helft`:`Periode ${m.period} van ${m.periods}`} · ${m.periodMinutes} min</span>
     <div class="ref-clock" id="ref-clock" aria-label="Speeltijd in deze periode">00:00</div>
@@ -85,53 +90,58 @@ function refereeView(){
     ${m.removedGoal&&!locked?`<button data-action="ref-undo">Herstel goal · ${esc(refereeTeam(m,m.removedGoal.goal.side))}</button>`:''}
     ${m.goals.length?`<button data-action="ref-log">Doelpunten (${m.goals.length})</button>`:''}
   </div>
-  ${m.goals.length?`<p class="ref-last">Laatste goal · ${esc(refereeTeam(m,m.goals.at(-1).side))} · ${esc(refereeScorerLabel(m.goals.at(-1).scorer))}</p>`:ready?'<p class="hint">Tik op Aftrap om te beginnen. Met + Goal noteer je daarna de maker.</p>':''}
+  ${m.goals.length?`<p class="ref-last">Laatste goal · ${esc(refereeTeam(m,m.goals.at(-1).side))} · ${esc(refereeScorerLabel(m,m.goals.at(-1)))}</p>`:ready?`<p class="hint">${m.teamSide?'De goals tellen mee voor JO10-8.':'Losse wedstrijd. Via Instellen kun je JO10-8 koppelen.'}</p>`:''}
  </div>`;
 }
-function tickReferee(){
+function tickReferee(signal){
  const display=$('#ref-clock'),status=$('#ref-status');if(!display||!status)return;
  const m=state.referee,t=refereeElapsed(m,Date.now());
  const label=m.status==='ready'?'Voor de aftrap':m.status==='ended'?'Afgelopen':m.startedAt===null?'Gepauzeerd':'Loopt';
- const text=label+(t>=m.periodMinutes*60000&&m.status!=='ended'?' · Richttijd bereikt':'');
+ status.classList?.toggle?.('time-up',!!signal?.due);
+ const text=signal?.due?`${signal.label} · Richttijd bereikt · ${label}`:label;
  const time=clock(t);
  if(display.textContent!==time)display.textContent=time;
  if(status.textContent!==text)status.textContent=text;
 }
 function refereeSettings(){
- const m=state.referee;
- modal('Scheidsrechterswedstrijd instellen',`<form id="ref-config-form" class="stack">
-  <label>Thuisteam<input name="home" maxlength="80" placeholder="Thuis" value="${esc(m.home)}"></label>
-  <label>Uitteam<input name="away" maxlength="80" placeholder="Uit" value="${esc(m.away)}"></label>
-  ${m.status==='ready'? `<label>Aantal speelperiodes<select name="periods">${[1,2,3,4].map(n=>`<option value="${n}" ${m.periods===n?'selected':''}>${n}</option>`).join('')}</select></label>
-  <label>Minuten per periode<input type="number" name="periodMinutes" min="1" max="120" value="${m.periodMinutes}" required></label>`:''}
-  <button class="primary" type="submit">Opslaan</button>
- </form>`);
+ modal('Scheidsrechterswedstrijd instellen',refereeSettingsContent(state.referee));
 }
 function saveRefereeSettings(data){
  const m=state.referee,configuration={...m,home:String(data.get('home')??'').trim(),away:String(data.get('away')??'').trim()};
- if(m.status==='ready')Object.assign(configuration,{periods:Number(data.get('periods')),periodMinutes:Number(data.get('periodMinutes'))});
- state.referee=validateReferee(configuration);dialog.close();update();
+ if(m.status==='ready'){
+  Object.assign(configuration,{periods:Number(data.get('periods')),periodMinutes:Number(data.get('periodMinutes'))});
+  const side=data.get('teamSide');
+  if(side)configuration.teamSide=side;else delete configuration.teamSide;
+ }
+ Object.assign(m,validateReferee(configuration));
+ if(!configuration.teamSide)delete m.teamSide;
+ dialog.close();update();
 }
-function refereeScorer(id,fromLog=false){
- const m=state.referee,g=m.goals.find(x=>x.id===id);if(!g)return;
- modal('Wie scoorde?',`<form id="ref-scorer-form" data-id="${esc(id)}" data-from-log="${fromLog}" class="stack ref-scorer-form">
-  <p class="hint">${esc(refereeTeam(m,g.side))} · ${clock(g.at)} · Doelpunt telt al mee.</p>
-  <label>Naam of rugnummer<input name="scorer" maxlength="60" autofocus placeholder="Bijv. 12 of Sam" value="${esc(g.scorer)}" autocomplete="off"></label>
-  <button class="primary" type="submit">Maker opslaan</button>
-  <button type="button" data-action="${fromLog?'ref-log':'close'}">${fromLog?'Terug':'Later invullen'}</button>
- </form>`);
+const refereeById=id=>id?linkedReferees(state).find(m=>m.id===id):state.referee;
+function refereeScorer(id,fromLog=false,archive=''){
+ const m=refereeById(archive),g=m?.goals.find(x=>x.id===id);if(!g)return;
+ modal('Wie scoorde?',refereeScorerContent(m,g,fromLog,archive,state.players));dialog.scrollTop=0;
+}
+function returnFromScorer({fromLog,archive}){
+ update();if(fromLog==='true')refereeLog(archive);else dialog.close();
 }
 function saveRefereeScorer(data,form){
- const g=state.referee.goals.find(x=>x.id===form.dataset.id);if(!g)return;
+ const m=refereeById(form.dataset.archive),g=m?.goals.find(x=>x.id===form.dataset.id);
+ if(!g||g.side===m.teamSide)return;
  const value=String(data.get('scorer')??'').trim();
  if(value.length>60)throw Error('Gebruik maximaal 60 tekens.');
- g.scorer=value;update();if(form.dataset.fromLog==='true')refereeLog();else dialog.close();
+ g.scorer=value;returnFromScorer(form.dataset);
 }
-function refereeLog(){
- const m=state.referee;
- modal('Doelpunten',`<p class="hint">Tik op een doelpunt om de maker aan te passen.</p>${[...m.goals].reverse().map(g=>`<button class="history-row wide ref-log-row" data-action="ref-edit-goal" data-id="${esc(g.id)}">
-  <span><strong>${esc(refereeTeam(m,g.side))} · ${esc(refereeScorerLabel(g.scorer))}</strong><small class="muted block">Periode ${g.period} · ${clock(g.at)}</small></span><span aria-hidden="true">›</span>
- </button>`).join('')}`);
+function refereeLog(archive=''){
+ const m=refereeById(archive);if(!m)return;
+ modal(archive?'Wedstrijd terugkijken':'Doelpunten',refereeLogContent(m,archive));dialog.scrollTop=0;
+}
+function confirmRefereeDelete(id){
+ const m=refereeById(id);if(!id||!m)return;
+ modal('Wedstrijd verwijderen',`<p>${esc(refereeTeam(m,'home'))} – ${esc(refereeTeam(m,'away'))}</p>
+  <p>De uitslag en de doelpunten verdwijnen uit Historie en de statistieken.${m===state.referee?' Je scheidsrechtersscherm wordt ook leeggemaakt.':''}</p>
+  <div class="row"><button data-action="ref-log" data-archive="${esc(id)}">Annuleren</button>
+  <button class="danger" data-action="ref-confirm-delete" data-archive="${esc(id)}">Verwijderen</button></div>`);
 }
 
 function pitch(readOnly=false,m=state.match){
@@ -233,20 +243,43 @@ function useStartingProposal(){
  startingDraft=null;dialog.close();update();toast('Basisopstelling opgeslagen');
 }
 function lineupCard(showBench=true){return `<section class="card"><div class="card-head"><h2>Op het veld</h2><span class="pill">${state.match.lineup.filter(Boolean).length} / 6</span></div>${formationSelect()}${startingButton()}${pitch()}<button class="wide presentation-button" data-action="show-lineup">${expandIcon()} Opstelling tonen</button>${showBench?`<div class="subtle-row"><h3>Wisselbank</h3><span class="small muted">${bench().length} spelers</span></div><div class="bench">${benchButtons()}</div>${suggestionButtons()}`:''}<p class="hint">${state.players.length?'Tik op een positie of bankspeler om te wisselen.':'Voeg je spelers toe bij Mijn team en tik op een positie.'}</p></section>`;}
+function stopMatchFocus(){
+ matchFocus=false;
+ if(focusFullscreen&&document.fullscreenElement===document.documentElement)document.exitFullscreen?.().catch(()=>{});
+ focusFullscreen=false;keepAwake();
+}
+function closeMatchFocus(){
+ if(!matchFocus)return;
+ stopMatchFocus();render();$('#enter-focus')?.focus();
+}
+async function openMatchFocus(){
+ if(tab!=='wedstrijd'||state.match.status!=='live'||matchFocus)return;
+ matchFocus=true;render();window.scrollTo?.(0,0);$('#exit-focus')?.focus();keepAwake();
+ const root=document.documentElement;
+ if(!document.fullscreenElement&&root.requestFullscreen){
+  try{
+   await root.requestFullscreen();
+   if(matchFocus)focusFullscreen=document.fullscreenElement===root;
+   else if(document.fullscreenElement===root)await document.exitFullscreen?.();
+  }catch{} // The same layout fills the browser viewport on phones without Fullscreen.
+ }
+}
+document.addEventListener('fullscreenchange',()=>{
+ if(focusFullscreen&&!document.fullscreenElement)closeMatchFocus();
+});
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&matchFocus&&!dialog.open)closeMatchFocus();
+});
 function matchView(){
- const m=state.match,s=score(m),live=m.status==='live',ended=m.status==='ended',last=availableUndo();
+ const m=state.match,live=m.status==='live',ended=m.status==='ended',last=availableUndo();
+ if(matchFocus)return matchBoard(m,{focus:true});
  const locked=ended&&!scoreEditable(m,scoreCorrection);
  const absent=m.status==='ready'?state.players.filter(p=>!p.present):[];
- const team=(side,label)=>`<div class="score-team ${side==='us'?'our-team':''}"><span class="team-owner">${side==='us'?'Ons team':m.home?'Uit':'Thuis'}</span><span class="team-name">${esc(label)}</span><strong class="score-value">${s[side]}</strong>${locked?'':`<div class="score-controls"><button class="goal-minus" data-action="minus-${side}" aria-label="Doelpunt verwijderen voor ${esc(label)}" ${s[side]===0?'disabled':''}>−</button><button class="goal ${side==='us'?'us':''}" data-action="goal-${side}" aria-label="Doelpunt voor ${esc(label)}" ${!live&&!ended?'disabled':''}>+ Goal</button></div>`}</div>`;
+ const finishControls=ended?correctionButton(m)+(locked?'<button class="primary" data-action="new-match">Nieuwe wedstrijd</button>':''):'';
  return `<div class="single match-screen">
   <div class="heading"><h1>Wedstrijd</h1><div class="match-heading-actions"><button data-action="ref-open" class="text-button">Scheidsrechter</button>${!ended?'<button data-action="edit-match" class="ghost">Instellen</button>':''}</div></div>
-  <section class="card scoreboard">
-   <div class="card-head"><span class="small muted">${esc(dateLabel(m))} · ${m.home?'Thuis':'Uit'}</span><span class="pill match-status ${m.startedAt!==null?'running':''}">${ended?'Afgelopen':live?m.startedAt===null?'Gepauzeerd':'Loopt':'Voor de aftrap'}</span></div>
-   <div class="score-line">${matchSides(m).map(x=>team(x.side,x.name)).join('<span class="separator">:</span>')}</div>
-   <div class="timer"><div class="clock" id="clock">00:00</div><p class="timer-label" id="timer-label"></p>
-    <div class="row">${ended?correctionButton(m)+(locked?'<button class="primary" data-action="new-match">Nieuwe wedstrijd</button>':''):`<button class="primary" data-action="clock">${m.startedAt!==null?'Ⅱ Pauze':m.status==='ready'?'▶ Aftrap':'▶ Hervatten'}</button>${live?m.half===1?'<button class="ghost" data-action="second-half">2e helft</button>':'<button class="ghost" data-action="finish">Afronden</button>':''}`}</div>
-   </div>
-  </section>
+  ${live?`<button id="enter-focus" class="focus-button" data-action="enter-focus">${expandIcon()} Volledig scherm</button>`:''}
+  ${matchBoard(m,{date:dateLabel(m),locked,finishControls})}
   ${(last||live&&m.half===1)?`<div class="match-tools">${last?`<button class="text-button" data-action="undo">Herstel: ${esc(last.label)}</button>`:''}${live&&m.half===1?'<button class="text-button" data-action="finish">Wedstrijd afronden</button>':''}</div>`:''}
   <div id="match-reminders" aria-live="polite"></div>
   ${!ended?`<section class="card quick-bench"><div class="card-head"><h2>Wisselbank</h2><span class="small muted">Minste speeltijd eerst</span></div><div class="bench">${benchButtons()||`<span class="muted small">${!state.players.length?'Voeg spelers toe via Mijn team.':'Geen bankspelers aanwezig.'}</span>`}</div>${suggestionButtons()}<p class="rotation-advice" id="rotation-advice"></p>${m.status==='ready'?'<p class="hint">Stel je team op via het tabblad Opstelling.</p>':''}${absent.length?`<button class="text-button kickoff-presence" data-action="kickoff-presence">Afwezig: ${absent.map(p=>esc(p.name)).join(', ')} · Wijzigen</button>`:''}</section>`:''}
@@ -331,10 +364,16 @@ function playersSection(){
  <p class="hint">${locked?'Aanwezigheid kun je aanpassen bij een nieuwe wedstrijd.':live?'Wijzigingen gelden vanaf nu voor deze wedstrijd.':'Vink voor elke wedstrijd aan wie erbij is.'}</p></section>`;
 }
 function historySection(){
- return `<section class="card"><div class="card-head"><h2>Vorige wedstrijden</h2><span class="small muted">${state.history.length}</span></div>${state.history.length?[...state.history].reverse().map(h=>{const sides=matchSides(h.match);return `<button class="history-row history-match wide" data-action="history" data-id="${esc(h.match.id)}"><span>${esc(h.match.opponent||'Tegenstander')}<small class="block muted">${esc(dateLabel(h.match))} · ${h.match.home?'Thuis':'Uit'}</small></span><strong class="history-score">${sides[0].goals} – ${sides[1].goals}</strong><span class="history-chevron" aria-hidden="true">›</span></button>`;}).join(''):'<p class="muted small">Je afgeronde wedstrijden verschijnen hier.</p>'}</section>${backupNotice()}`;
+ return `<section class="card"><div class="card-head"><h2>Vorige wedstrijden</h2><span class="small muted">${state.history.length}</span></div>${state.history.length?[...state.history].reverse().map(h=>{const sides=matchSides(h.match);return `<button class="history-row history-match wide" data-action="history" data-id="${esc(h.match.id)}"><span>${esc(h.match.opponent||'Tegenstander')}<small class="block muted">${esc(dateLabel(h.match))} · ${h.match.home?'Thuis':'Uit'}</small></span><strong class="history-score">${sides[0].goals} – ${sides[1].goals}</strong><span class="history-chevron" aria-hidden="true">›</span></button>`;}).join(''):'<p class="muted small">Je afgeronde coachwedstrijden verschijnen hier.</p>'}</section>${refereeHistorySection(state)}${backupNotice()}`;
 }
 function showSettings(){
  modal('Instellingen',`<section class="settings-section"><h3>Voetbal.nl</h3><p class="hint">Open het programma en neem je volgende wedstrijd over.</p><div class="row"><a class="button-link" href="${esc(state.teamUrl||'https://www.voetbal.nl/')}" target="_blank" rel="noopener noreferrer">${state.teamUrl?'Open JO10-8 ↗':'Open voetbal.nl ↗'}</a><button data-action="team-link">Teamlink</button></div></section>
+ <section class="settings-section"><h3>Tijdsignalen</h3>
+  <label class="check"><input type="checkbox" id="time-sound" ${state.timeSound===true?'checked':''}> Geluid bij tijdsignalen</label>
+  <p class="hint">Bij rust, het einde van een wedstrijd of periode en na elk trainingsonderdeel. De klok stopt pas als je dat zelf doet. Houd Zijlijn op de voorgrond.</p>
+  <button class="text-button" data-action="test-sound">Geluid testen</button>
+  <span class="small muted" role="status" id="sound-result"></span>
+ </section>
  <section class="settings-section"><h3>Wisselherinnering</h3><label class="stack">Extra herinnering na<select id="swap-interval">${[0,5,7,10,12,15].map(n=>`<option value="${n}" ${state.swapInterval===n?'selected':''}>${n?n+' speelminuten':'Uit'}</option>`).join('')}</select></label><p class="hint">Het speeltijdadvies staat altijd bij de bank. Deze extra herinnering begint opnieuw na een wissel.</p></section>
  <section class="settings-section"><h3>Gegevens & back-up</h3><p class="small muted">Laatste back-up: ${state.backupAt?esc(new Date(state.backupAt).toLocaleString('nl-NL')):'nog niet gemaakt'}</p><p class="hint">Je gegevens staan in deze browser. Bewaar ook een kopie van je spelers, wedstrijden en trainingen.</p><div class="row"><button data-action="export">Back-up opslaan</button><button data-action="import">Back-up terugzetten</button></div>${storageError?'<button class="wide" data-action="recovery">Oorspronkelijke opslag downloaden</button>':''}<input type="file" id="import-file" accept="application/json,.json" hidden></section>
  <details class="settings-section"><summary>Gebruiken als app</summary><p class="small muted">iPhone: open in Safari → Deel → Zet op beginscherm. Android: browsermenu → App installeren. Open eerst met internet en wacht tot ‘Offline beschikbaar’ onder de wedstrijd staat.</p><p class="small muted">Gebruik één tabblad. De klok telt door wanneer je de app sluit; pauzeer bij rust of een time-out.</p></details>
@@ -372,10 +411,53 @@ function assignScorer(id){
  }else apply();
  dialog.close();update();if(selection.history)showHistory({dataset:{id:m.id}});toast('Doelpuntenmaker opgeslagen');
 }
-function tick(){if(tab==='scheidsrechter'){tickReferee();return;}tickTraining();if(tab==='wedstrijd'){
- const plan=state.match.status!=='ended'&&present().length>6?playingTimePlan(state):null;
- tickReminders(plan);tickRotationAdvice(plan);
-}const m=state.match,t=elapsed(m),c=$('#clock');if(c)c.textContent=clock(Math.max(0,t-m.halfStartedAt));const l=$('#timer-label');if(l)l.textContent=`${m.half}e helft · totaal ${clock(t)}${m.startedAt===null?' · Klok staat stil':''}${t-m.halfStartedAt>=m.halfMinutes*60000?' · Richttijd bereikt':''}`;const times=minutes(m);document.querySelectorAll('[data-time]').forEach(el=>el.textContent=clock(times[el.dataset.time]||0));document.querySelectorAll('[data-bar]').forEach(el=>el.style.width=`${t?Math.min(100,(times[el.dataset.bar]||0)/t*100):0}%`);const connection=$('#connection');if(connection)connection.textContent=storageError?'Wijzigingen niet opgeslagen':!navigator.onLine?'Offline · gegevens blijven op dit toestel':offlineReady?'Offline beschikbaar · opgeslagen op dit toestel':'Opgeslagen op dit toestel';}
+function tickFocus(plan,signal){
+ const host=$('#focus-advice');
+ if(!host)return;
+ const advice=signal?.due?{label:'',action:''}:nextChange(state,plan);
+ // Don't replace a button under a finger while the countdown ticks.
+ const key=JSON.stringify([advice.action,advice.detail,advice.due,advice.action?'':advice.label]);
+ if(host.dataset.key!==key){
+  host.dataset.key=key;
+  host.innerHTML=advice.label?focusAdvice(advice):'';
+ }else{
+  const time=$('#next-countdown');
+  if(time&&time.textContent!==advice.label)time.textContent=advice.label;
+ }
+}
+function tick(){
+ const now=Date.now(),signals=timeSignals(state,now);
+ if(document.visibilityState!=='hidden'){
+  // The referee and coach clocks can run independently. Never call
+  // half-time on the pitch because a different match reached its limit.
+  const source=tab==='scheidsrechter'?'referee':tab==='training'?'training':'match';
+  const alerts=signalMonitor(signals,source);
+  if(alerts.length){
+   if(state.timeSound===true)chime.play();
+   toast(alerts.join(' · '));
+  }
+ }
+ if(tab==='scheidsrechter'){tickReferee(signals.referee);return;}
+ tickTraining(signals.training,now);
+ const m=state.match,t=elapsed(m,now);
+ if(tab==='wedstrijd'){
+  const plan=m.status!=='ended'&&present().length>6?playingTimePlan(state,{now}):null;
+  if(matchFocus)tickFocus(plan,signals.match);
+  else {tickReminders(plan);tickRotationAdvice(plan);}
+  const c=$('#clock'),l=$('#timer-label'),due=signals.match?.due;
+  if(c)c.textContent=clock(Math.max(0,t-m.halfStartedAt));
+  if(l){
+   l.classList?.toggle?.('time-up',!!due);
+   const detail=matchFocus?`Totaal ${clock(t)}`:`${m.half}e helft · totaal ${clock(t)}${m.startedAt===null?' · Klok staat stil':''}`;
+   l.textContent=due?`${signals.match.label} · ${m.startedAt===null?'Gepauzeerd':'Klok loopt door'}`:detail;
+  }
+ }
+ const times=minutes(m,now);
+ document.querySelectorAll('[data-time]').forEach(el=>el.textContent=clock(times[el.dataset.time]||0));
+ document.querySelectorAll('[data-bar]').forEach(el=>el.style.width=`${t?Math.min(100,(times[el.dataset.bar]||0)/t*100):0}%`);
+ const connection=$('#connection');
+ if(connection)connection.textContent=storageError?'Wijzigingen niet opgeslagen':!navigator.onLine?'Offline · gegevens blijven op dit toestel':offlineReady?'Offline beschikbaar · opgeslagen op dit toestel':'Opgeslagen op dit toestel';
+}
 function choosePosition(index){showSwap({index});}
 function showSwap({index=null,incoming=null}={}){
  const m=state.match;if(m.status==='ended')return;
@@ -392,7 +474,7 @@ function showSwap({index=null,incoming=null}={}){
 }
 function assign(index,id){const m=state.match;if(m.status==='ended')return;if(id&&!present().some(p=>p.id===id))throw Error('Deze speler is niet aanwezig.');const line=[...m.lineup];if(line[index]===id){dialog.close();return;}const oldIndex=line.indexOf(id);if(id&&oldIndex!==-1)line[oldIndex]=line[index];line[index]=id||null;changeGame(state,m.status==='ready'?'opstelling':'wissel',()=>setLineup(m,line));dialog.close();update();toast(m.status==='ready'?'Opstelling opgeslagen':'Wissel opgeslagen');}
 function editMatch(){const m=state.match;modal('Wedstrijd instellen',`<form id="match-form" class="stack"><label>Tegenstander<input name="opponent" value="${esc(m.opponent)}" maxlength="80" placeholder="Bijvoorbeeld: tegenstander JO10-…"></label><label>Aftrap<input type="datetime-local" name="date" value="${esc(m.date)}"></label><label>Thuis of uit<select name="home"><option value="true" ${m.home?'selected':''}>Thuis</option><option value="false" ${!m.home?'selected':''}>Uit</option></select></label><label>Minuten per helft<input type="number" name="halfMinutes" min="1" max="60" value="${m.halfMinutes}" required></label><button class="primary" type="submit">Opslaan</button></form>`);}
-function wantsWakeLock(){return presentationOpen||state.referee.startedAt!==null||state.match.startedAt!==null||state.trainings.some(t=>t.run.startedAt!==null);}
+function wantsWakeLock(){return matchFocus||presentationOpen||state.referee.startedAt!==null||state.match.startedAt!==null||state.trainings.some(t=>t.run.startedAt!==null);}
 async function keepAwake(){
  try{
   if(wantsWakeLock()&&document.visibilityState==='visible'&&navigator.wakeLock&&!wakeLock&&!wakePending){
@@ -461,7 +543,16 @@ function toggleMatchClock(startShort=false){
  }
  keepAwake();update();
 }
+async function testSound(){
+ const ok=await chime.test();
+ const result=$('#sound-result');
+ if(result)result.textContent=ok?'Niets gehoord? Controleer je volume en stille modus.':'Geluid niet beschikbaar. De melding op het scherm blijft werken.';
+}
+document.addEventListener('click',()=>{if(state.timeSound===true)chime.unlock();},{capture:true});
 const actions={
+ 'test-sound':testSound,
+ 'enter-focus':openMatchFocus,
+ 'exit-focus':closeMatchFocus,
  'correct-score':()=>{
   const m=tab==='scheidsrechter'?state.referee:tab==='wedstrijd'?state.match:null;
   if(m?.status==='ended'){scoreCorrection=m;render();}
@@ -470,18 +561,24 @@ const actions={
  'ref-open':()=>navigate('scheidsrechter'),
  'ref-exit':()=>navigate('wedstrijd'),
  'ref-settings':refereeSettings,
- 'ref-clock':()=>{if(toggleRefereeClock(state.referee,Date.now())){keepAwake();update();}},
+ 'ref-clock':()=>{if(toggleRefereeClock(state.referee,Date.now(),state.players)){keepAwake();update();}},
  'ref-goal':b=>{const g=refereeGoal(state.referee,b.dataset.side,Date.now(),scoreCorrection);if(g){update();refereeScorer(g.id);}},
  'ref-minus':b=>{if(removeRefereeGoal(state.referee,b.dataset.side,scoreCorrection)){update();toast('Doelpunt verwijderd. Vergist? Tik op Herstel goal.');}},
  'ref-undo':()=>{if(restoreRefereeGoal(state.referee,scoreCorrection)){update();toast('Doelpunt hersteld');}},
- 'ref-edit-goal':b=>refereeScorer(b.dataset.id,true),
- 'ref-log':refereeLog,
+ 'ref-edit-goal':b=>refereeScorer(b.dataset.id,true,b.dataset.archive),
+ 'ref-log':b=>refereeLog(b?.dataset?.archive),
+ 'ref-assign':b=>{
+  const d=b.dataset;
+  if(assignRefereeScorer(refereeById(d.archive),d.goal,d.id,state.players))returnFromScorer(d);
+ },
+ 'ref-delete':b=>confirmRefereeDelete(b.dataset.archive),
+ 'ref-confirm-delete':b=>{if(deleteRefereeHistory(state,b.dataset.archive)){dialog.close();update();toast('Wedstrijd verwijderd');}},
  'ref-next':()=>confirmAction('Volgende periode','De klok stopt. Tik bij de nieuwe aftrap op Start periode.','ref-confirm-next','Volgende periode'),
  'ref-confirm-next':()=>{if(nextRefereePeriod(state.referee)){dialog.close();keepAwake();update();}},
  'ref-finish':()=>confirmAction('Wedstrijd afronden','De klok stopt en de eindstand blijft op dit scherm staan.','ref-confirm-finish','Afronden'),
  'ref-confirm-finish':()=>{if(finishReferee(state.referee,Date.now())){dialog.close();keepAwake();update();}},
- 'ref-new':()=>confirmAction('Nieuwe scheidsrechterswedstrijd','Hiermee wis je de stand en doelpuntenmakers van deze scheidsrechterswedstrijd.','ref-confirm-new','Nieuwe wedstrijd'),
- 'ref-confirm-new':()=>{if(state.referee.status!=='ended')return;const {periods,periodMinutes}=state.referee;state.referee={...freshReferee(),periods,periodMinutes};dialog.close();update();},
+ 'ref-new':()=>confirmAction('Nieuwe scheidsrechterswedstrijd',state.referee.teamSide?'De uitslag en doelpuntenmakers blijven bewaard bij Mijn team → Historie.':'Hiermee wis je de stand en doelpuntenmakers van deze scheidsrechterswedstrijd.','ref-confirm-new','Nieuwe wedstrijd'),
+ 'ref-confirm-new':()=>{if(!newRefereeGame(state))return;dialog.close();update();},
  'settings':showSettings,
  'player-profile':b=>openPlayerProfile(b.dataset.id,teamPanel==='statistics'?statsSeason:null),
  'team-panel':b=>{if(['players','statistics','history'].includes(b.dataset.panel)){teamPanel=b.dataset.panel;render();}},
@@ -568,13 +665,22 @@ async function prepareImport(file){
  try{
   if(file.size>25*1024*1024)throw Error('Bestand is te groot (maximaal 25 MB).');
   pendingImport=validateState(JSON.parse(await file.text()));
-  confirmAction('Back-up terugzetten',`Dit vervangt je huidige gegevens door ${pendingImport.players.length} spelers, ${pendingImport.history.length} wedstrijden en ${pendingImport.trainings.length} trainingen. ${storageError?'Er is een opslagprobleem. Bewaar eerst je huidige wijzigingen als back-up.':'Maak zo nodig eerst een back-up van je huidige gegevens.'}`,'confirm-import','Terugzetten');
+  confirmAction('Back-up terugzetten',`Dit vervangt je huidige gegevens door ${pendingImport.players.length} spelers, ${pendingImport.history.length+linkedReferees(pendingImport).length} wedstrijden en ${pendingImport.trainings.length} trainingen. ${storageError?'Er is een opslagprobleem. Bewaar eerst je huidige wijzigingen als back-up.':'Maak zo nodig eerst een back-up van je huidige gegevens.'}`,'confirm-import','Terugzetten');
  }catch(err){
   pendingImport=null;
   modal('Back-up niet geopend',`<p role="alert">${esc(err.message)}</p><button class="wide" data-action="settings">Terug naar instellingen</button>`);
  }
 }
 document.addEventListener('change',async e=>{
+ if(e.target.id==='time-sound'){
+  state.timeSound=!!e.target.checked;save();
+  if(state.timeSound)await testSound();else $('#sound-result').textContent='';
+  return;
+ }
+ if(e.target.id==='ref-link'){
+  for(const side of ['home','away'])$('#ref-'+side).hidden=e.target.value===side;
+  return;
+ }
  if(startingDraft&&e.target.id==='start-keeper'){
   showStartingProposal({keeperId:e.target.value,keepField:startingDraft.keepField});$('#start-keeper')?.focus();return;
  }
@@ -680,7 +786,7 @@ function pauseSnapshot(snapshot,now=Date.now()){
 }
 function exportBackup(){
  const snapshot=structuredClone(state);
- const info={backupAt:Date.now(),backupMatches:snapshot.history.length,backupTrainings:snapshot.trainings.length};
+ const info={backupAt:Date.now(),backupMatches:snapshot.history.length,backupReferees:linkedReferees(snapshot).length,backupTrainings:snapshot.trainings.length};
  Object.assign(snapshot,info);
  pauseSnapshot(snapshot,info.backupAt);
  const filename=`zijlijn-backup-${new Date(info.backupAt).toISOString().slice(0,10)}.json`;
@@ -709,7 +815,7 @@ function tickRotationAdvice(plan){
   else if(m.half===1&&plan.elapsedMs>=m.halfMinutes*60000)advice='Tik bij rust op 2e helft voor de keeperkeuze.';
   else if(next===null)advice=ready?'':'Geen wissel meer gepland.';
   else if(ready)advice=`Eerste wissel na ${planClock(next)} · richttijd ${planClock(plan.targetMinutes*60000)} per speler.`;
-  else if(plan.status!=='due')advice=`Wisselen over ${clock(Math.ceil(next/1000)*1000)}${m.startedAt===null?' · gepauzeerd':''}`;
+  else if(plan.status!=='due')advice=`${swapCountdown(next)}${m.startedAt===null?' · gepauzeerd':''}`;
  }
  if(host.textContent!==advice)host.textContent=advice;
 }
@@ -718,7 +824,7 @@ function tickReminders(plan){
  const r=reminders(state),m=state.match,t=elapsed(m);
  const active=m.status==='live'&&!needsKeeperChange(m)&&t-m.halfStartedAt<m.halfMinutes*60000;
  const advised=active&&plan?.status==='due';
- const html=(r.timeout?'<div class="reminder"><span>Tijd voor de time-out van deze helft.</span><button data-action="timeout">Time-out starten</button></div>':'')+
+ const html=(active&&r.timeout?'<div class="reminder"><span>Tijd voor de time-out van deze helft.</span><button data-action="timeout">Time-out starten</button></div>':'')+
  (advised?'<div class="reminder"><span>Wisseladvies: nu wisselen voor een gelijkere speeltijd.</span><button data-action="suggest-subs">Voorstel bekijken</button><button data-action="snooze-swap">Over 2 minuten</button></div>':active&&r.swap?'<div class="reminder"><span>Je ingestelde wisselherinnering. Bekijk ook het speeltijdadvies bij de bank.</span><button data-action="suggest-subs">Voorstel bekijken</button><button data-action="snooze-swap">Later</button></div>':'');
  if(host.innerHTML!==html)host.innerHTML=html;
 }
@@ -913,31 +1019,42 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',e=>{if(e.target.dataset.proposalIndex!==undefined)updateProposalPreview(Number(e.target.dataset.proposalIndex));if(e.target.id==='swap-interval'){state.swapInterval=Number(e.target.value);state.match.swapSnoozeAt=elapsed(state.match);update();}});
 
-const currentTraining=()=>state.trainings.find(t=>t.id===state.selectedTrainingId);
-const trainingDateLabel=t=>new Date(`${t.date}T12:00:00`).toLocaleDateString('nl-NL',{weekday:'long',day:'numeric',month:'long'});
-function trainingForm(){
- const d=state.trainingDraft,date=d.date;
- return `<section class="card"><h2>${d?.id?'Training aanpassen':'Nieuwe training'}</h2><p class="muted small">Vier vaste onderdelen, samen 70 minuten. Vul de drie oefenlinks in. Je concept wordt automatisch bewaard.</p><form id="training-form" class="stack"><label>Trainingsdatum<input name="date" type="date" value="${esc(date)}" required></label><div class="training-time-preview small muted" id="training-time-preview">${esc(d?.start??defaultStart(date))} · ${esc(d?.field??'Veld 5')}</div>${BLOCKS.map((b,i)=>`<label>${b.name} · ${b.minutes} min${i===3?' (link optioneel)':''}<input name="link${i}" type="url" value="${esc(d?.links?.[i]||'')}" maxlength="2048" placeholder="https://rinus.knvb.nl/…" ${i<3?'required':''} autocapitalize="off" autocomplete="off"></label>`).join('')}<details><summary>Thema, begintijd of veld aanpassen</summary><div class="stack"><label>Thema (optioneel)<input name="theme" maxlength="200" value="${esc(d?.theme||'')}" placeholder="Bijvoorbeeld: aanvallen"></label><label>Begintijd<input name="start" type="time" required value="${esc(d?.start??defaultStart(date))}"></label><label>Veld<input name="field" maxlength="100" value="${esc(d?.field??'Veld 5')}"></label></div></details><button class="primary" type="submit">Schema opslaan</button><button type="button" data-action="cancel-training">Annuleren</button></form></section>`;
-}
+// Viewing the running session while editing must not replace the draft or selection.
+let foregroundTraining=null;
+const activeTraining=()=>state.trainings.find(t=>t.run.status==='live');
+const viewingActiveTraining=()=>!!state.trainingDraft&&!!foregroundTraining&&foregroundTraining===activeTraining();
+const currentTraining=()=>viewingActiveTraining()?foregroundTraining:state.trainings.find(t=>t.id===state.selectedTrainingId);
 function trainingView(){
- const t=currentTraining(),{trainingDraft}=state;
- return `<div class="single"><div class="heading"><h1>Training</h1>${!trainingDraft&&t?'<button data-action="new-training">Nieuwe training</button>':''}</div>${trainingDraft?trainingForm():t?trainingDetail(t):`<section class="card"><h2>Je training in vier stappen</h2><p>Warming-up, twee oefeningen en afsluiten met partijen. Voeg Rinus-links toe en het schema staat klaar.</p><p class="small muted">Woensdag 17.30–18.40 · vrijdag 17.45–18.55<br>Veld 5 · tijden zijn aanpasbaar</p><button class="primary wide" data-action="new-training">Eerste training maken</button></section>`}${trainingDraft?'':`<section class="card"><h2>Bewaarde trainingen</h2>${state.trainings.length?[...state.trainings].sort((a,b)=>b.date.localeCompare(a.date)).map(x=>`<button class="history-row wide" data-action="open-training" data-id="${esc(x.id)}" ${!trainingDraft&&x.id===t?.id?'aria-current="true"':''}><span>${esc(trainingDateLabel(x))}<small class="block muted">${esc(x.theme||'Warming-up · oefeningen · partijen')}</small></span><span class="small">${x.run.status==='ended'?'Afgerond':x.run.status==='live'?(x.run.startedAt===null?'Gepauzeerd':'Loopt'):'Gepland'} ›</span></button>`).join(''):'<p class="muted small">Je opgeslagen schema’s verschijnen hier.</p>'}</section>`}<p class="offline-note">Schema en notities blijven op dit toestel. Rinus-instructies openen met internet.</p></div>`;
+ return trainingScreen(state,currentTraining(),activeTraining(),viewingActiveTraining());
 }
-function trainingDetail(t){
- const blocks=schedule(t),r=t.run,b=blocks[r.index];
- return `<section class="card"><div class="card-head"><h2>${esc(trainingDateLabel(t))}</h2><span class="pill">${r.status==='ended'?'Afgerond':'70 minuten'}</span></div><p class="muted small">${t.start}–${blocks[3].end} · ${esc(t.field)}${t.theme?' · '+esc(t.theme):''}</p>${r.status!=='ended'?`<div class="training-active"><p class="eyebrow">${r.status==='ready'?'Begin met':'Nu aan de beurt'}</p><h2>${b.name}</h2><div class="clock" id="training-clock" role="timer" aria-label="Resterende tijd"></div><p class="small muted" id="training-timer-label"></p>${b.url?`<a class="button-link wide" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer">Open oefening in Rinus ↗</a>`:'<p class="small muted">Partijspel naar eigen invulling.</p>'}<div class="row"><button class="primary" data-action="training-clock">${r.startedAt!==null?'Ⅱ Pauze':r.status==='ready'?'▶ Start training':'▶ Hervatten'}</button><button data-action="training-next" ${r.status==='ready'?'disabled':''}>${r.index===3?'Afronden':'Volgende'}</button></div></div>`:'<p>Training afgerond. Bewaar hieronder wat goed ging en wat je nog wilt oefenen.</p>'}<ol class="training-schedule">${blocks.map((x,i)=>`<li class="${r.status!=='ready'&&r.status!=='ended'&&r.index===i?'current':''}"><span class="schedule-time">${x.start}–${x.end}</span><span><strong>${x.name}</strong><small>${x.minutes} minuten</small></span>${x.url?`<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer" aria-label="${x.name} openen in Rinus">Rinus ↗</a>`:''}</li>`).join('')}</ol><p class="hint">Dit zijn geplande tijden. De timer volgt jouw start en pauzes; tik zelf op Volgende om door te gaan.</p><div class="row"><button data-action="share-training">Schema delen</button><button data-action="reuse-training">Hergebruiken</button></div>${r.status==='ready'?'<button class="text-button" data-action="edit-training">Links of datum aanpassen</button>':''}<details><summary>Notities & materialen</summary><label class="stack">Voorbereiding en terugblik<textarea data-training-notes maxlength="10000" rows="4" placeholder="Materialen, coachpunten, wat ging goed…">${esc(t.notes)}</textarea></label><p class="hint">Wordt automatisch bewaard. Je notities blijven privé bij delen en hergebruik.</p></details></section>`;
-}
-function tickTraining(){
+function tickTraining(signal,now){
  const el=$('#training-clock'),t=currentTraining();if(!el||!t)return;
- const remaining=BLOCKS[t.run.index].minutes*60000-trainingElapsed(t);
- el.textContent=clock(Math.max(0,remaining));
+ const remaining=BLOCKS[t.run.index].minutes*60000-trainingElapsed(t,now);
+ el.textContent=clock(Math.ceil(Math.max(0,remaining)/1000)*1000);
+ $('#training-timer-label').classList?.toggle?.('time-up',!!signal?.due&&remaining<=0);
  $('#training-timer-label').textContent=remaining<=0?`Tijd verstreken · tik op ${t.run.index===BLOCKS.length-1?'Afronden':'Volgende'} wanneer je klaar bent`:t.run.startedAt!==null?'Resterende tijd':t.run.status==='ready'?'Klaar om te beginnen':'Gepauzeerd';
 }
 function startTrainingForm(source,edit=false){
+ if(state.trainingDraft)return;
  if(!edit&&state.trainings.length>=500){toast('Maximaal 500 trainingen.');return;}
  state.trainingDraft=makeTrainingDraft(source,edit);update();
 }
-const otherLiveTraining=()=>state.trainings.find(t=>t.id!==state.selectedTrainingId&&t.run.status==='live');
+function otherLiveTraining(){
+ const live=activeTraining();
+ return live===currentTraining()?null:live;
+}
+function showActiveTraining(){
+ const live=activeTraining();
+ if(!live)return;
+ if(state.trainingDraft){foregroundTraining=live;render();}
+ else {state.selectedTrainingId=live.id;update();}
+}
+function finishActiveTraining(id){
+ const live=activeTraining();
+ if(!live||live.id!==id)return;
+ finishTraining(live);foregroundTraining=null;
+ dialog.close();keepAwake();update();toast('Training afgerond');
+}
 function toggleTrainingClock(){
  const t=currentTraining();if(!t||t.run.status==='ended')return;
  const prev=otherLiveTraining();
@@ -965,10 +1082,20 @@ Object.assign(actions,{
  'open-training':b=>{state.selectedTrainingId=b.dataset.id;update();},
  'edit-training':()=>{const t=currentTraining();if(t?.run.status==='ready')startTrainingForm(t,true);},
  'reuse-training':()=>{const t=currentTraining();if(t)startTrainingForm(t);},
+ 'show-active-training':showActiveTraining,
+ 'return-training-draft':()=>{foregroundTraining=null;render();},
+ 'finish-training':b=>{
+  const t=activeTraining();
+  if(t&&t.id===b.dataset.id)modal('Training afronden',finishTrainingPrompt(t));
+ },
+ 'confirm-training-finish':b=>finishActiveTraining(b.dataset.id),
  'training-clock':toggleTrainingClock,
  'resume-previous-training':()=>resolveTrainingConflict(false),
  'switch-training':()=>resolveTrainingConflict(true),
- 'training-next':()=>{const t=currentTraining();if(!t||t.run.status!=='live')return;confirmAction(t.run.index===3?'Training afronden':'Volgende onderdeel',t.run.index===3?'De training wordt afgerond en blijft bewaard.':'Je sluit dit onderdeel af. De timer begint opnieuw voor het volgende onderdeel.','confirm-training-next',t.run.index===3?'Afronden':'Volgende');},
+ 'training-next':()=>{
+  const t=currentTraining();
+  if(t?.run.status==='live'&&t.run.index<BLOCKS.length-1)confirmAction('Volgende onderdeel','Je sluit dit onderdeel af. De timer begint opnieuw voor het volgende onderdeel.','confirm-training-next','Volgende');
+ },
  'confirm-training-next':()=>{const t=currentTraining();if(!t)return;nextBlock(t);dialog.close();keepAwake();update();},
  'share-training':()=>{const t=currentTraining();if(!t)return;modal('Trainingsschema delen',`<label class="stack">Bericht<textarea id="summary-text" rows="12">${esc(trainingText(t))}</textarea></label><div class="row"><button class="primary" data-action="copy-summary">Kopiëren</button>${navigator.share?'<button data-action="share-summary">Delen…</button>':''}</div>`);summaryTargetId='';}
 });
